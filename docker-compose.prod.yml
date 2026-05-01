@@ -1,0 +1,92 @@
+# Production example (Docker Swarm): several Baffao replicas sharing Redis, behind Traefik.
+#
+# Secrets are Docker secrets mounted as files:
+#   printf '%s' "$CLIENT_SECRET" | docker secret create baffao_client_secret -
+#   printf 'k1:%s' "$(openssl rand -base64 32)" | docker secret create baffao_encryption_keys -
+#   printf 'redis://:%s@redis:6379/0' "$REDIS_PASSWORD" | docker secret create baffao_redis_url -
+services:
+  baffao-server:
+    image: ${REGISTRY:-ghcr.io}/cerberauth/baffao:${TAG:-latest}
+    environment:
+      - RUST_LOG=info
+      - BAFFAO_CONFIG=/etc/baffao/config.json
+      - BAFFAO__STORAGE__TYPE=redis
+      - BAFFAO_CLIENT_SECRET_FILE=/run/secrets/baffao_client_secret
+      - BAFFAO_ENCRYPTION_KEYS_FILE=/run/secrets/baffao_encryption_keys
+      - BAFFAO_REDIS_URL_FILE=/run/secrets/baffao_redis_url
+    secrets:
+      - baffao_client_secret
+      - baffao_encryption_keys
+      - baffao_redis_url
+    configs:
+      - source: baffao_config
+        target: /etc/baffao/config.json
+    deploy:
+      replicas: ${REPLICAS:-2}
+      update_config:
+        parallelism: 1
+        delay: 10s
+        order: start-first
+      resources:
+        limits:
+          cpus: "1"
+          memory: 256M
+      labels:
+        - traefik.enable=true
+        - traefik.http.routers.baffao.rule=Host(`app.example.com`)
+        - traefik.http.routers.baffao.entrypoints=websecure
+        - traefik.http.routers.baffao.tls.certresolver=letsencrypt
+        - traefik.http.routers.baffao.middlewares=secHeaders@file
+        - traefik.http.services.baffao.loadbalancer.server.port=3000
+        - traefik.http.services.baffao.loadbalancer.healthcheck.path=/healthz
+    networks:
+      - baffao-network
+
+  redis:
+    image: redis:7-alpine
+    command: ["sh", "-c", "redis-server --requirepass \"$$(cat /run/secrets/redis_password)\" --appendonly yes"]
+    secrets:
+      - redis_password
+    volumes:
+      - redis-data:/data
+    deploy:
+      resources:
+        limits:
+          cpus: "1"
+          memory: 512M
+    networks:
+      - baffao-network
+
+  traefik:
+    image: traefik:v3.1
+    ports:
+      - "80:80"
+      - "443:443"
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock:ro
+      - ./traefik:/etc/traefik:ro
+      - traefik-certs:/letsencrypt
+    networks:
+      - baffao-network
+
+secrets:
+  baffao_client_secret:
+    external: true
+  baffao_encryption_keys:
+    external: true
+  baffao_redis_url:
+    external: true
+  redis_password:
+    external: true
+
+configs:
+  baffao_config:
+    file: ./config/production.json
+
+volumes:
+  redis-data:
+  traefik-certs:
+
+networks:
+  baffao-network:
+    driver: overlay

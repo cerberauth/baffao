@@ -1,7 +1,119 @@
-# Baffao: The BAckend For Frontend Authentication and Authorization Oriented
+# Baffao
 
-Baffao is a lightweight component which implement the Backend For Frontend (BFF) pattern and provides authentication and authorization features for web applications. More specifically, it provides a more secure and efficient way to perform OAuth2 and OpenID Connect flows.
+Baffao is a Rust implementation of the backend patterns of
+[RFC 10017 / BCP 212 "OAuth 2.0 for Browser-Based Applications"](https://www.rfc-editor.org/rfc/rfc10017.html):
 
-## References
+- **Backend For Frontend (BFF)** (§6.1), recommended: Baffao is the OAuth client, keeps every token server-side and
+  proxies API calls to an explicit allow-list of resource servers. JavaScript never sees a token.
+- **Token-Mediating Backend (TMB)** (§6.2): Baffao is the OAuth client and hands short-lived, exactly-scoped access
+  tokens to the frontend.
 
-- [IETF OAuth 2.0 for Browser-Based Apps](https://github.com/oauth-wg/oauth-browser-based-apps)
+It is distributed as a library (`baffao-core`, `baffao-backend`) and as a ready-to-deploy server (`baffao-server`).
+
+## What it does
+
+| Area | Behaviour |
+|---|---|
+| Client | Confidential client only (`client_secret_basic` / `client_secret_post`); refuses to start without credentials. Secrets come from the environment or files, never from the config file, and are redacted in logs. |
+| Authorization request | Authorization code + PKCE (S256 only), opaque 256-bit `state`, OIDC `nonce`, RFC 8707 `resource`. Secrets of the flow are kept in a server-side, encrypted, single-use **login transaction** referenced by a `__Host-Http-baffao-tx` cookie (`SameSite=Lax`, 10 min). |
+| Callback | Constant-time `state` check, RFC 9207 `iss` check (mix-up defense), AS error handling, code exchange, ID Token validation (JWKS, asymmetric algorithms only, `iss`/`aud`/`azp`/`exp`/`iat`/`nonce`/`at_hash`/`c_hash`), optional UserInfo. A new session ID is issued on every login. |
+| Authorization server | Configured by `issuer`; endpoints are discovered (RFC 8414 / OIDC Discovery) and validated (exact issuer, HTTPS, PKCE S256). |
+| Session | `__Host-Http-baffao-session` cookie (`Secure`, `HttpOnly`, `SameSite=Strict`, `Path=/`). Server-side storage (memory or Redis) encrypted with XChaCha20-Poly1305 and key rotation, or an encrypted client-side cookie mode. Session lifetime is capped by the refresh token lifetime and never extended. |
+| Tokens | Exact-scope caching (a broader cached token is never reused), down-scoping via refresh, refresh slightly before expiry, single-flight refresh across instances, refresh token rotation, session invalidated on `invalid_grant`. |
+| CSRF | A static custom header (`X-Baffao-CSRF: 1`) is required on **every** request to the session, token, logout and proxy endpoints, plus strict CORS, `Sec-Fetch-Site` and `Origin` checks. A session-bound token mode is available as an alternative. |
+| Proxy (BFF) | Explicit routes (`prefix` → `upstream`, methods, scopes, resource); HTTPS upstreams; path traversal and encoded-separator rejection; no redirect following; header allow-lists (cookies are never forwarded); streamed, size-limited bodies; one refresh-and-retry on `401 invalid_token`. |
+| Logout | `POST` + CSRF; RFC 7009 revocation of the refresh and access tokens; optional OIDC RP-initiated logout and back-channel logout receiver. |
+| Hardening | Rate limiting per IP and session (trusted-proxy aware), body limits and timeouts, `Cache-Control: no-store` and `Referrer-Policy: no-referrer` on auth endpoints, CSP for served static files, stable error codes (no internal details), redacted request logging. |
+| Operations | JSON logs, Prometheus metrics on a separate listener, optional OTLP trace export, health check, graceful shutdown. |
+
+Security events (`login_succeeded`, `session_invalidated`, `csrf_rejected`, …) are emitted to pluggable sinks;
+the open-source distribution logs them at debug level and counts them in metrics.
+
+## Quick start
+
+```bash
+cargo build --release -p baffao-server
+
+export BAFFAO_CLIENT_SECRET='…'                                # or BAFFAO_CLIENT_SECRET_FILE
+export BAFFAO_ENCRYPTION_KEYS="k1:$(openssl rand -base64 32)"   # or BAFFAO_ENCRYPTION_KEYS_FILE
+
+./target/release/baffao-server --config config/default.json check-config
+./target/release/baffao-server --config config/default.json serve
+```
+
+See [docs/configuration.md](docs/configuration.md) for every option, [examples/hydra-example](examples/hydra-example)
+for a local setup with Ory Hydra, and [docs/authorization-server-checklist.md](docs/authorization-server-checklist.md)
+for the authorization server side.
+
+### Frontend usage (BFF)
+
+```js
+const csrf = { 'X-Baffao-CSRF': '1' };
+
+// Session state (claims are limited to oauth.session_claims).
+const session = await fetch('/baffao/auth/check', { headers: csrf }).then(r => r.json());
+if (!session.authenticated) location.href = '/baffao/auth/login?return_to=' + encodeURIComponent(location.pathname);
+
+// API calls go through the proxy; the browser never sees a token.
+const orders = await fetch('/baffao/api/orders/42', { headers: csrf }).then(r => r.json());
+
+// Logout.
+const { logout_url } = await fetch('/baffao/auth/logout', { method: 'POST', headers: csrf }).then(r => r.json());
+location.href = logout_url;
+```
+
+Serve the frontend from the same origin as Baffao (`static_files` or a reverse proxy). If it runs on another
+origin, list it in `cors.allowed_origins` and use `credentials: 'include'`.
+
+## Using the libraries
+
+```rust
+use baffao_backend::{BackendBuilder, BackendConfig};
+use baffao_backend::baffao_core::secret::SecretString;
+
+let config: BackendConfig = serde_json::from_str(&json)?;
+let (backend, warnings) = BackendBuilder::new(config)
+    .client_secret(SecretString::from(secret))
+    .build()          // validates the config and discovers the authorization server
+    .await?;
+let app: axum::Router = backend.router();
+```
+
+`BackendBuilder` also accepts:
+
+| Extension point | Trait |
+|---|---|
+| Client authentication | `baffao_core::client_auth::ClientAuthenticator` |
+| Token endpoint request customization | `baffao_core::hooks::TokenRequestCustomizer` |
+| Signing of proxied requests | `baffao_core::hooks::OutboundRequestSigner` |
+| Security event sinks | `baffao_core::events::AuditSink` |
+| Request policies (allow/deny before routing) | `baffao_core::policy::RequestPolicy` |
+| Storage | `baffao_core::store::KvStore` |
+| Additional login methods | `baffao_backend::LoginMethod` |
+
+`baffao-core` contains no web framework and no runtime-specific code, so it also compiles to `wasm32-unknown-unknown`.
+
+## Project structure
+
+- **baffao-core**: platform-agnostic OAuth/OIDC client, metadata discovery, ID Token validation, sessions and
+  login transactions, encryption, CSRF, proxy route validation, rate limiting, extension traits.
+- **baffao-backend**: axum implementation of both patterns.
+- **baffao-server**: configuration loading, storage selection, telemetry, binary.
+
+## Security documentation
+
+- [Threat model and deployment guidance](docs/threat-model.md)
+- [Authorization server configuration checklist](docs/authorization-server-checklist.md)
+
+## Baffao Enterprise
+
+Sender-constrained tokens (DPoP), CIBA, `private_key_jwt` / mTLS / PAR / JAR, security policies (IP access rules,
+audit logging, anomaly detection) and WebAssembly bindings are available in Baffao Enterprise, built on the
+extension points above.
+
+## License
+
+Licensed under either of Apache License, Version 2.0 or MIT license, at your option.
+
+Unless you explicitly state otherwise, any contribution intentionally submitted for inclusion in the work by you
+shall be dual licensed as above, without any additional terms or conditions.

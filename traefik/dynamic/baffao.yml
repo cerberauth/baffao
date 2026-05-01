@@ -1,0 +1,13 @@
+http:
+  middlewares:
+    # Transport-level headers only; Baffao sets Cache-Control, Referrer-Policy and the
+    # static-file Content-Security-Policy itself.
+    secHeaders:
+      headers:
+        sslRedirect: true
+        forceSTSHeader: true
+        stsIncludeSubdomains: true
+        stsPreload: true
+        stsSeconds: 31536000
+        contentTypeNosniff: true
+        frameDeny: true

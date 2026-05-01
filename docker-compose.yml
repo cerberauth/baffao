@@ -1,0 +1,38 @@
+# Local development: Baffao with Redis storage.
+#
+# Provide secrets through the environment (never in config files):
+#   export BAFFAO_CLIENT_SECRET=...
+#   export BAFFAO_ENCRYPTION_KEYS="k1:$(openssl rand -base64 32)"
+services:
+  baffao-server:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    ports:
+      - "127.0.0.1:3000:3000"
+    depends_on:
+      redis:
+        condition: service_healthy
+    environment:
+      - RUST_LOG=info
+      - BAFFAO__STORAGE__TYPE=redis
+      - BAFFAO_REDIS_URL=redis://redis:6379/0
+      - BAFFAO_CLIENT_SECRET
+      - BAFFAO_ENCRYPTION_KEYS
+    volumes:
+      - ./config/default.json:/etc/baffao/config.json:ro
+    restart: unless-stopped
+
+  redis:
+    image: redis:7-alpine
+    command: redis-server --appendonly yes
+    volumes:
+      - redis-data:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+volumes:
+  redis-data:

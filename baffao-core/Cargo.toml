@@ -1,0 +1,48 @@
+[package]
+name = "baffao-core"
+version.workspace = true
+authors.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+documentation.workspace = true
+description = "Platform-agnostic core of Baffao: OAuth 2.0 / OIDC client, sessions, CSRF and proxy primitives for RFC 10017 BFF and Token-Mediating Backend"
+readme.workspace = true
+keywords.workspace = true
+categories.workspace = true
+
+[features]
+default = ["reqwest"]
+# HTTP client implementation for talking to the authorization server.
+reqwest = ["dep:reqwest"]
+# Redis-backed `KvStore` (tokio only).
+redis = ["dep:redis"]
+
+[dependencies]
+http = { workspace = true }
+cookie = { workspace = true }
+time = { workspace = true }
+url = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+jsonwebtoken = { workspace = true }
+secrecy = { workspace = true }
+zeroize = { workspace = true }
+sha2 = { workspace = true }
+hmac = { workspace = true }
+chacha20poly1305 = { workspace = true }
+subtle = { workspace = true }
+getrandom = { workspace = true }
+base64 = { workspace = true }
+async-trait = { workspace = true }
+thiserror = { workspace = true }
+tracing = { workspace = true }
+
+reqwest = { workspace = true, optional = true }
+redis = { workspace = true, optional = true }
+
+[dev-dependencies]
+tokio = { workspace = true }
+axum = { workspace = true }
+jsonwebtoken = { workspace = true, features = ["use_pem"] }

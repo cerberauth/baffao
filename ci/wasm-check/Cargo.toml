@@ -1,0 +1,16 @@
+# Compile check of baffao-core for wasm32-unknown-unknown (used by CI).
+# A WASM host chooses the randomness / clock backends, as done here.
+[package]
+name = "wasm-check"
+version = "0.0.0"
+edition = "2021"
+publish = false
+
+[dependencies]
+baffao-core = { path = "../../baffao-core", default-features = false }
+getrandom02 = { package = "getrandom", version = "0.2", features = ["js"] }
+getrandom03 = { package = "getrandom", version = "0.3", features = ["wasm_js"] }
+getrandom04 = { package = "getrandom", version = "0.4", features = ["wasm_js"] }
+time = { version = "0.3", features = ["wasm-bindgen"] }
+
+[workspace]
