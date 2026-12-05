@@ -1,0 +1,181 @@
+//! Baffao server binary.
+
+mod cli;
+mod config;
+mod telemetry;
+
+use std::net::SocketAddr;
+use std::process::ExitCode;
+use std::sync::Arc;
+use std::time::Duration;
+
+use baffao_backend::baffao_core::store::{KvStore, MemoryStore};
+use baffao_backend::{Backend, BackendBuilder};
+use clap::Parser;
+
+use cli::{Cli, Command};
+use config::{Secrets, ServerConfig, StorageKind};
+use telemetry::Metrics;
+
+fn main() -> ExitCode {
+    let cli = Cli::parse();
+    let runtime = tokio::runtime::Builder::new_multi_thread().enable_all().build().expect("tokio runtime");
+    runtime.block_on(async move {
+        match cli.command.unwrap_or(Command::Serve) {
+            Command::Healthcheck { url } => healthcheck(&url).await,
+            Command::CheckConfig => run(&cli.config, true).await,
+            Command::Serve => run(&cli.config, false).await,
+        }
+    })
+}
+
+async fn healthcheck(url: &str) -> ExitCode {
+    let client = reqwest::Client::builder().timeout(Duration::from_secs(3)).build().expect("client");
+    match client.get(url).send().await {
+        Ok(r) if r.status().is_success() => ExitCode::SUCCESS,
+        _ => ExitCode::FAILURE,
+    }
+}
+
+async fn run(path: &std::path::Path, check_only: bool) -> ExitCode {
+    let config = match ServerConfig::load(path) {
+        Ok(c) => c,
+        Err(e) => {
+            eprintln!("{e}");
+            return ExitCode::FAILURE;
+        }
+    };
+    let _telemetry = telemetry::init(&config.telemetry);
+    match start(config, check_only).await {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(e) => {
+            tracing::error!("{e}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+async fn build_store(
+    config: &ServerConfig,
+    secrets: &Secrets,
+) -> Result<(Arc<dyn KvStore>, Option<Arc<MemoryStore>>), String> {
+    match config.storage.kind {
+        StorageKind::Memory => {
+            let store = Arc::new(MemoryStore::new(config.storage.memory_max_entries));
+            Ok((store.clone(), Some(store)))
+        }
+        #[cfg(feature = "redis")]
+        StorageKind::Redis => {
+            let url = secrets
+                .redis_url
+                .as_ref()
+                .map(|u| baffao_backend::baffao_core::secret::ExposeSecret::expose_secret(u).to_owned())
+                .or_else(|| config.storage.redis_url.clone())
+                .ok_or("storage.type is redis but no BAFFAO_REDIS_URL / storage.redis_url is set")?;
+            if !url.starts_with("rediss://") && !config.backend.dev_mode {
+                tracing::warn!("Redis connection is not using TLS (rediss://)");
+            }
+            let store =
+                baffao_backend::baffao_core::store::RedisStore::connect(&url, config.storage.key_prefix.clone())
+                    .await
+                    .map_err(|e| format!("cannot connect to Redis: {e}"))?;
+            store.ping().await.map_err(|e| format!("Redis ping failed: {e}"))?;
+            Ok((Arc::new(store), None))
+        }
+        #[cfg(not(feature = "redis"))]
+        StorageKind::Redis => {
+            let _ = secrets;
+            Err("storage.type is redis but baffao-server was built without the `redis` feature".into())
+        }
+    }
+}
+
+async fn start(config: ServerConfig, check_only: bool) -> Result<(), String> {
+    let secrets = Secrets::from_env().map_err(|e| e.to_string())?;
+    let shared_state = config.storage.kind != StorageKind::Memory
+        || config.backend.session.mode == baffao_backend::config::SessionMode::Cookie;
+    if shared_state && secrets.keyring.is_none() && !config.backend.dev_mode {
+        return Err("BAFFAO_ENCRYPTION_KEYS (or BAFFAO_ENCRYPTION_KEYS_FILE) is required with shared storage or cookie sessions".into());
+    }
+    let (store, memory) = build_store(&config, &secrets).await?;
+    let metrics = config.telemetry.metrics.enabled.then(|| Arc::new(Metrics::new()));
+
+    let mut builder = BackendBuilder::new(config.backend.clone()).store(store);
+    if let Some(secret) = secrets.client_secret {
+        builder = builder.client_secret(secret);
+    }
+    if let Some(keyring) = secrets.keyring {
+        builder = builder.keyring(keyring);
+    }
+    if let Some(m) = &metrics {
+        builder = builder.audit_sink(m.clone());
+    }
+    let (backend, warnings) = builder.build().await.map_err(|e| e.to_string())?;
+    for w in &warnings {
+        tracing::warn!("{w}");
+    }
+    tracing::info!(mode = ?config.backend.mode, issuer = %config.backend.oauth.issuer, "configuration is valid");
+    if check_only {
+        return Ok(());
+    }
+    serve(config, backend, memory, metrics).await
+}
+
+async fn serve(
+    config: ServerConfig,
+    backend: Backend,
+    memory: Option<Arc<MemoryStore>>,
+    metrics: Option<Arc<Metrics>>,
+) -> Result<(), String> {
+    if let Some(store) = memory {
+        tokio::spawn(async move {
+            let mut tick = tokio::time::interval(Duration::from_secs(60));
+            loop {
+                tick.tick().await;
+                store.purge_expired();
+            }
+        });
+    }
+    let mut app = backend.router();
+    if let Some(m) = &metrics {
+        let mw = m.clone();
+        app = app.layer(axum::middleware::from_fn(move |req, next| mw.clone().middleware(req, next)));
+        let addr = config.telemetry.metrics.listen;
+        let router = m.clone().router();
+        let listener = tokio::net::TcpListener::bind(addr)
+            .await
+            .map_err(|e| format!("cannot bind metrics listener {addr}: {e}"))?;
+        tracing::info!(%addr, "metrics endpoint listening");
+        tokio::spawn(async move {
+            if let Err(e) = axum::serve(listener, router).await {
+                tracing::error!(error = %e, "metrics server failed");
+            }
+        });
+    }
+    let addr = config.server.listen;
+    let listener = tokio::net::TcpListener::bind(addr).await.map_err(|e| format!("cannot bind {addr}: {e}"))?;
+    tracing::info!(%addr, "baffao listening");
+    axum::serve(listener, app.into_make_service_with_connect_info::<SocketAddr>())
+        .with_graceful_shutdown(shutdown_signal())
+        .await
+        .map_err(|e| e.to_string())
+}
+
+async fn shutdown_signal() {
+    let ctrl_c = async {
+        let _ = tokio::signal::ctrl_c().await;
+    };
+    #[cfg(unix)]
+    let terminate = async {
+        if let Ok(mut s) = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate()) {
+            s.recv().await;
+        }
+    };
+    #[cfg(not(unix))]
+    let terminate = std::future::pending::<()>();
+    tokio::select! {
+        _ = ctrl_c => {},
+        _ = terminate => {},
+    }
+    tracing::info!("shutting down");
+}

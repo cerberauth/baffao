@@ -1,0 +1,53 @@
+{
+  "mode": "bff",
+  "dev_mode": false,
+  "base_path": "/baffao",
+  "server": {
+    "listen": "0.0.0.0:3000"
+  },
+  "oauth": {
+    "issuer": "https://auth.example.com",
+    "client_id": "your-client-id",
+    "token_endpoint_auth_method": "client_secret_basic",
+    "redirect_uri": "https://app.example.com/baffao/auth/callback",
+    "scopes": ["openid", "offline_access"],
+    "session_claims": ["sub"],
+    "post_login_redirect": "/",
+    "post_logout_redirect": "/",
+    "return_to_allowed_paths": ["/"],
+    "revoke_on_logout": true
+  },
+  "session": {
+    "mode": "server",
+    "cookie_name": "__Host-Http-baffao-session",
+    "same_site": "strict",
+    "max_lifetime_secs": 28800
+  },
+  "csrf": {
+    "header_name": "x-baffao-csrf",
+    "header_value": "1"
+  },
+  "proxy": {
+    "path": "/api",
+    "routes": [
+      {
+        "prefix": "/orders",
+        "upstream": "https://order-api.example.com/v1",
+        "methods": ["GET", "POST"],
+        "scopes": [],
+        "resource": null
+      }
+    ]
+  },
+  "storage": {
+    "type": "memory"
+  },
+  "telemetry": {
+    "log_format": "json",
+    "log_level": "info",
+    "metrics": {
+      "enabled": false,
+      "listen": "127.0.0.1:9090"
+    }
+  }
+}

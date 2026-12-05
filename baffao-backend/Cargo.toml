@@ -1,0 +1,46 @@
+[package]
+name = "baffao-backend"
+version.workspace = true
+authors.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+documentation.workspace = true
+description = "Axum implementation of the RFC 10017 Backend For Frontend and Token-Mediating Backend patterns"
+readme.workspace = true
+keywords.workspace = true
+categories.workspace = true
+
+[features]
+default = []
+# Redis storage for sessions, login transactions, locks and rate limits.
+redis = ["baffao-core/redis"]
+
+[dependencies]
+baffao-core = { workspace = true, features = ["reqwest"] }
+
+axum = { workspace = true }
+tower = { workspace = true }
+tower-http = { workspace = true }
+reqwest = { workspace = true }
+http = { workspace = true }
+http-body-util = { workspace = true }
+cookie = { workspace = true }
+time = { workspace = true }
+url = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+futures-util = { workspace = true }
+tokio = { workspace = true }
+thiserror = { workspace = true }
+tracing = { workspace = true }
+ipnet = { workspace = true }
+async-trait = { workspace = true }
+zeroize = { workspace = true }
+
+[dev-dependencies]
+reqwest = { workspace = true, features = ["json", "form"] }
+jsonwebtoken = { workspace = true, features = ["use_pem"] }
+base64 = { workspace = true }
+sha2 = { workspace = true }

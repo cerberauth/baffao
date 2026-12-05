@@ -1,7 +1,3 @@
-log:
-  leak_sensitive_values: true
-  level: info
-
 serve:
   public:
     port: 4444
@@ -10,28 +6,29 @@ serve:
 
 urls:
   self:
-    issuer: http://127.0.0.1:4444/
-    admin: http://hydra:4445/
-  consent: http://127.0.0.1:8080/consent
-  login: http://127.0.0.1:8080/login
-  logout: http://127.0.0.1:8080/logout
+    issuer: http://127.0.0.1:4444
+  # Login and consent are accepted through the admin API (see the README); point these
+  # at your login/consent UI in a real deployment.
+  login: http://127.0.0.1:3001/login
+  consent: http://127.0.0.1:3001/consent
+  logout: http://127.0.0.1:3001/logout
 
 secrets:
   system:
-    - youReallyNeedToChangeThis
+    - this-is-only-for-local-development-change-me
 
 oauth2:
+  pkce:
+    enforced: true
+  # RFC 10017 §9.1: keep ID Token claims minimal.
   allowed_top_level_claims:
-    - preferred_username
-    - given_name
-    - family_name
     - name
-    - email
 
 oidc:
   subject_identifiers:
     supported_types:
-      - pairwise
       - public
-    pairwise:
-      salt: youReallyNeedToChangeThis
+
+log:
+  level: info
+  leak_sensitive_values: false

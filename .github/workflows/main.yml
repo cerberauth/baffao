@@ -1,24 +1,83 @@
-name: "Test Suite"
+name: CI
+
 on:
   push:
     branches:
       - main
   pull_request:
 
+env:
+  CARGO_TERM_COLOR: always
+
 jobs:
-  tests:
-    name: cargo fmt & test
-
+  lint:
+    name: fmt & clippy
     runs-on: ubuntu-latest
-
     steps:
       - uses: actions/checkout@v4
-
       - uses: actions-rust-lang/setup-rust-toolchain@v1
         with:
-          components: rustfmt
+          components: rustfmt, clippy
+      - name: rustfmt
+        run: cargo fmt --all -- --check
+      - name: clippy (all features)
+        run: cargo clippy --workspace --all-features --all-targets -- -D warnings
+      - name: clippy (no default features)
+        run: cargo clippy --workspace --no-default-features --all-targets -- -D warnings
 
-      - name: Rustfmt Check
-        uses: actions-rust-lang/rustfmt@v1
+  test:
+    name: tests
+    runs-on: ubuntu-latest
+    services:
+      redis:
+        image: redis:7-alpine
+        ports:
+          - 6379:6379
+        options: >-
+          --health-cmd "redis-cli ping" --health-interval 5s --health-timeout 3s --health-retries 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions-rust-lang/setup-rust-toolchain@v1
+      - run: cargo test --workspace --all-features
+        env:
+          BAFFAO_TEST_REDIS_URL: redis://127.0.0.1:6379
 
-      - run: cargo test --all-features
+  hydra:
+    name: Ory Hydra interop
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions-rust-lang/setup-rust-toolchain@v1
+      - name: Start Hydra
+        run: docker compose -f examples/hydra-example/docker-compose.yml up -d --wait
+      - run: cargo test -p baffao-backend --test hydra_interop -- --nocapture
+        env:
+          BAFFAO_HYDRA_PUBLIC_URL: http://127.0.0.1:4444
+          BAFFAO_HYDRA_ADMIN_URL: http://127.0.0.1:4445
+      - name: Hydra logs
+        if: failure()
+        run: docker compose -f examples/hydra-example/docker-compose.yml logs
+
+  wasm:
+    name: baffao-core on wasm32
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions-rust-lang/setup-rust-toolchain@v1
+        with:
+          target: wasm32-unknown-unknown
+      - run: cargo check --manifest-path ci/wasm-check/Cargo.toml --target wasm32-unknown-unknown
+        env:
+          RUSTFLAGS: --cfg getrandom_backend="wasm_js"
+
+  supply-chain:
+    name: cargo deny & audit
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: EmbarkStudios/cargo-deny-action@v2
+        with:
+          command: check
+      - uses: rustsec/audit-check@v2
+        with:
+          token: ${{ secrets.GITHUB_TOKEN }}
