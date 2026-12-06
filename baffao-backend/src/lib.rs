@@ -47,7 +47,7 @@ mod tokens;
 pub use baffao_core;
 pub use baffao_core::client_auth::ClientAuthenticator;
 pub use builder::{BackendBuilder, BuildError};
-pub use client_ip::ClientIp;
+pub use client_ip::{resolve as resolve_client_ip, ClientIp};
 pub use config::{BackendConfig, ConfigError, Mode};
 pub use error::ApiError;
 pub use login_method::LoginMethod;

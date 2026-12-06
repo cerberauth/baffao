@@ -26,8 +26,8 @@ narrowly scoped (`tmb.allowed_scopes`, `tmb.allowed_resources`).
 | Stolen session cookie | `__Host-Http-` prefix, `Secure`, `HttpOnly`, `SameSite=Strict`. Absolute lifetime capped by the refresh token. Back-channel logout. | HTTPS everywhere (HSTS). Short `session.max_lifetime_secs`. |
 | Stolen refresh token | Kept server-side and encrypted. Rotation is supported, and the session is invalidated on `invalid_grant`. | Enable refresh token rotation or sender-constraining at the AS. Set an absolute refresh token lifetime. |
 | Storage compromise | Session records and transactions are encrypted (XChaCha20-Poly1305, AAD = storage key). Storage keys are hashes of session IDs. | Protect `BAFFAO_ENCRYPTION_KEYS`. Use Redis with authentication and TLS (`rediss://`). |
-| Open redirect | `return_to` must be a same-origin relative path in `oauth.return_to_allowed_paths`. | — |
-| Proxy abuse (SSRF, path traversal) | Explicit routes, HTTPS upstreams, rejection of dot segments, encoded separators and backslashes, a final URL check against the upstream prefix, and no redirect following. | Point routes at the narrowest upstream base paths. |
+| Open redirect | `return_to` must be a same-origin relative path whose resolved path (after dot-segment removal) is in `oauth.return_to_allowed_paths`. | — |
+| Proxy abuse (SSRF, path traversal) | Explicit routes, HTTPS upstreams, rejection of dot segments, encoded separators and backslashes, a final URL check against the upstream prefix, and no redirect following. `Cookie`, `Authorization`, hop-by-hop and forwarding headers are never forwarded, and upstream `Set-Cookie` is never returned, whatever the header allow-lists say. | Point routes at the narrowest upstream base paths. |
 | Information leakage | Stable error codes only. Logs never include query strings, headers or tokens. Upstream `Set-Cookie` and unlisted headers are dropped. | Keep reverse-proxy access logs free of query strings (they contain the authorization code on the callback). |
 | Resource exhaustion | Rate limits per IP and per session. Bounded in-memory store. Body size limits, timeouts and a TTL on every stored item. | Configure `http.trusted_proxies` so client IPs are correct. Rate-limit at the edge too. |
 
@@ -68,3 +68,9 @@ only from Baffao).
 back-channel logout still work through revocation markers in the shared store. Under refresh token rotation,
 concurrent requests are coordinated through a short-lived server-side copy. Server-side sessions remain the default
 and are recommended.
+
+## Verification
+
+The invariants above are checked by property tests (proxy URL confinement, header filtering) and by the fuzz
+targets in [fuzz/](../fuzz/README.md) (proxy paths, `return_to`, ID Tokens, cookie sessions, `X-Forwarded-For`,
+authorization responses). Report vulnerabilities as described in [SECURITY.md](../SECURITY.md).

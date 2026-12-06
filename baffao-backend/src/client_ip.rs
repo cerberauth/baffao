@@ -18,7 +18,10 @@ use crate::state::Backend;
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct ClientIp(pub Option<IpAddr>);
 
-pub(crate) fn resolve(peer: Option<IpAddr>, xff: Option<&str>, trusted: &[IpNet]) -> Option<IpAddr> {
+/// Resolves the client IP from the TCP peer address, the (comma-joined) `X-Forwarded-For`
+/// values and the trusted proxy networks. Forwarding headers are only read when the peer
+/// is trusted.
+pub fn resolve(peer: Option<IpAddr>, xff: Option<&str>, trusted: &[IpNet]) -> Option<IpAddr> {
     let is_trusted = |ip: &IpAddr| trusted.iter().any(|n| n.contains(ip));
     let peer = peer?;
     if !is_trusted(&peer) {

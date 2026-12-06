@@ -104,6 +104,7 @@ let app: axum::Router = backend.router();
 
 - [Threat model and deployment guidance](docs/threat-model.md)
 - [Authorization server configuration checklist](docs/authorization-server-checklist.md)
+- [Security policy and vulnerability reporting](SECURITY.md)
 
 ## Baffao Enterprise
 

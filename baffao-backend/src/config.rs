@@ -326,6 +326,42 @@ pub enum ForwardedPolicy {
     Forwarded,
 }
 
+/// Request headers never forwarded to upstreams, whatever `proxy.forward_request_headers`
+/// says: browser credentials, hop-by-hop headers and the forwarding headers that Baffao
+/// sets itself.
+pub const NEVER_FORWARDED_REQUEST_HEADERS: &[&str] = &[
+    "cookie",
+    "authorization",
+    "proxy-authorization",
+    "host",
+    "connection",
+    "keep-alive",
+    "proxy-connection",
+    "te",
+    "trailer",
+    "transfer-encoding",
+    "upgrade",
+    "content-length",
+    "forwarded",
+    "x-forwarded-for",
+    "x-forwarded-host",
+    "x-forwarded-proto",
+];
+
+/// Response headers never returned to the browser, whatever
+/// `proxy.forward_response_headers` says.
+pub const NEVER_RETURNED_RESPONSE_HEADERS: &[&str] = &[
+    "set-cookie",
+    "set-cookie2",
+    "connection",
+    "keep-alive",
+    "proxy-authenticate",
+    "trailer",
+    "transfer-encoding",
+    "upgrade",
+    "content-length",
+];
+
 default_fn!(default_proxy_path, String, "/api".into());
 default_fn!(default_req_limit, usize, 1024 * 1024);
 default_fn!(default_resp_limit, usize, 10 * 1024 * 1024);
@@ -680,6 +716,18 @@ impl BackendConfig {
                     return err("proxy.path must start with '/', not end with '/' and not overlap /auth");
                 }
                 RouteTable::new(&self.proxy.routes, dev).map_err(|e| ConfigError(e.to_string()))?;
+                for (key, list, denied) in [
+                    ("forward_request_headers", &self.proxy.forward_request_headers, NEVER_FORWARDED_REQUEST_HEADERS),
+                    ("forward_response_headers", &self.proxy.forward_response_headers, NEVER_RETURNED_RESPONSE_HEADERS),
+                ] {
+                    for h in list {
+                        let name = http::HeaderName::from_bytes(h.as_bytes())
+                            .map_err(|_| ConfigError(format!("proxy.{key}: invalid header name {h:?}")))?;
+                        if denied.contains(&name.as_str()) {
+                            return err(format!("proxy.{key} must not contain {name}"));
+                        }
+                    }
+                }
                 for r in &self.proxy.routes {
                     if !r.scopes.is_empty() || r.resource.is_some() {
                         let rs: ScopeSet = r.scopes.iter().cloned().collect();
@@ -782,6 +830,17 @@ mod tests {
         let mut v = base();
         v["oauth"]["post_login_redirect"] = "//evil.com".into();
         assert!(parse(v).validate().is_err());
+
+        for (key, header) in [
+            ("forward_request_headers", "Cookie"),
+            ("forward_request_headers", "authorization"),
+            ("forward_request_headers", "x-forwarded-for"),
+            ("forward_response_headers", "set-cookie"),
+        ] {
+            let mut v = base();
+            v["proxy"][key] = serde_json::json!(["accept", header]);
+            assert!(parse(v).validate().is_err(), "{key}: {header}");
+        }
     }
 
     #[test]

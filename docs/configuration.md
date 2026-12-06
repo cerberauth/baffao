@@ -104,8 +104,8 @@ the variable or `<VARIABLE>_FILE` (path to a file containing it), not both.
 | `max_response_body_bytes` | `10485760` | Response body limit. |
 | `timeout_secs` | `30` | Upstream timeout. |
 | `retry_on_invalid_token` | `true` | Refresh and retry once on `401` with `invalid_token`. |
-| `forward_request_headers` | safe list | Request headers forwarded upstream. `Cookie` and `Authorization` are never forwarded. |
-| `forward_response_headers` | safe list | Response headers returned to the browser. `Set-Cookie` is not included. |
+| `forward_request_headers` | safe list | Request headers forwarded upstream. `Cookie`, `Authorization`, `Host`, hop-by-hop and `Forwarded` / `X-Forwarded-*` headers are refused. |
+| `forward_response_headers` | safe list | Response headers returned to the browser. `Set-Cookie` and hop-by-hop headers are refused. |
 
 ## `tmb` (Token-Mediating Backend)
 

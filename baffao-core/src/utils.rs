@@ -21,10 +21,6 @@ pub fn is_safe_relative_path(path: &str) -> bool {
     }
 }
 
-fn path_part(path: &str) -> &str {
-    path.split(['?', '#']).next().unwrap_or("")
-}
-
 /// Validates a `return_to` value against an allow-list of path prefixes (segment
 /// boundary match: `/app` allows `/app` and `/app/x` but not `/apple`; `/` allows every
 /// safe path).
@@ -32,7 +28,10 @@ pub fn validate_return_to(path: &str, allowed_prefixes: &[String]) -> Option<Str
     if path.len() > 2048 || !is_safe_relative_path(path) {
         return None;
     }
-    let p = path_part(path);
+    // Match the path the browser will navigate to: URL parsing resolves dot segments,
+    // including percent-encoded ones (`/app/%2e%2e/admin` is `/admin`).
+    let resolved = Url::parse("https://baffao.invalid/").expect("static URL").join(path).ok()?;
+    let p = resolved.path();
     let allowed = allowed_prefixes.iter().any(|prefix| {
         let prefix = prefix.trim_end_matches('/');
         prefix.is_empty() || p == prefix || p.starts_with(&format!("{prefix}/"))
@@ -74,5 +73,9 @@ mod tests {
         assert!(validate_return_to("/other", &allowed).is_none());
         assert!(validate_return_to("//evil.com", &["/".to_owned()]).is_none());
         assert!(validate_return_to("/anything", &["/".to_owned()]).is_some());
+        for traversal in ["/app/../admin", "/app/%2e%2e/admin", "/app/.%2E/admin", "/app/x/../../admin"] {
+            assert!(validate_return_to(traversal, &allowed).is_none(), "{traversal:?} must be rejected");
+        }
+        assert_eq!(validate_return_to("/app/x/../y", &allowed).as_deref(), Some("/app/x/../y"));
     }
 }
