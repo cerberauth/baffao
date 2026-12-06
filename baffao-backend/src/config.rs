@@ -10,6 +10,7 @@ use baffao_core::auth_server::EndpointOverrides;
 use baffao_core::client_auth::TokenEndpointAuthMethod;
 use baffao_core::cookies::{CookieSettings, SameSitePolicy, DEFAULT_SESSION_COOKIE, DEFAULT_TRANSACTION_COOKIE};
 use baffao_core::csrf::CsrfMode;
+use baffao_core::login_params::{validate_claims_request, LoginParamsPolicy};
 use baffao_core::proxy::{ProxyRouteConfig, RouteTable};
 use baffao_core::rate_limit::RateLimit;
 use baffao_core::token::ScopeSet;
@@ -125,9 +126,16 @@ pub struct OAuthSettings {
     /// Resource indicator for the initial access token.
     #[serde(default)]
     pub default_resource: Option<String>,
-    /// Extra authorization request parameters.
+    /// Extra authorization request parameters, sent on every login.
     #[serde(default)]
     pub extra_authorization_params: BTreeMap<String, String>,
+    /// Per-login parameters accepted from the query string of `/auth/login`
+    /// (`prompt`, `max_age`, `login_hint`, `acr_values`, `ui_locales`). Empty: none.
+    #[serde(default)]
+    pub allowed_login_params: LoginParamsPolicy,
+    /// OIDC `claims` request parameter (OpenID Connect Core §5.5), sent on every login.
+    #[serde(default)]
+    pub claims: Option<serde_json::Value>,
     /// Use discovery (RFC 8414 / OIDC Discovery).
     #[serde(default = "default_true")]
     pub discovery: bool,
@@ -889,6 +897,43 @@ impl BackendConfig {
                 return err("oauth.post_logout_redirect_uri must use https");
             }
         }
+        let lp = &o.allowed_login_params;
+        lp.validate_config().map_err(|e| ConfigError(e.to_string()))?;
+        for name in lp.accepted() {
+            if o.extra_authorization_params.contains_key(name) {
+                return err(format!("oauth.extra_authorization_params.{name} conflicts with allowed_login_params"));
+            }
+        }
+        let enforced =
+            lp.max_age.as_ref().is_some_and(|m| m.enforce) || lp.acr_values.as_ref().is_some_and(|a| a.enforce);
+        if enforced && !scope.contains("openid") {
+            return err("enforcing max_age or acr_values requires the `openid` scope");
+        }
+        if let Some(claims) = &o.claims {
+            validate_claims_request(claims).map_err(|e| ConfigError(e.to_string()))?;
+            if o.extra_authorization_params.contains_key("claims") {
+                return err("set the claims request parameter with oauth.claims only");
+            }
+            if !scope.contains("openid") {
+                return err("oauth.claims requires the `openid` scope");
+            }
+        }
+        if let Some(k) = o.extra_authorization_params.keys().find(|k| {
+            matches!(
+                k.as_str(),
+                "response_type"
+                    | "client_id"
+                    | "redirect_uri"
+                    | "scope"
+                    | "state"
+                    | "code_challenge"
+                    | "code_challenge_method"
+                    | "nonce"
+                    | "resource"
+            )
+        }) {
+            return err(format!("oauth.extra_authorization_params must not set the protocol parameter {k}"));
+        }
         if o.session_claims.iter().any(|c| matches!(c.as_str(), "nonce" | "at_hash" | "c_hash")) {
             return err("oauth.session_claims must not expose protocol claims");
         }
@@ -1136,6 +1181,31 @@ mod tests {
         assert!(c.validate().unwrap().is_empty());
         v["static_files"]["content_security_policy"] = serde_json::Value::Null;
         assert_eq!(parse(v).validate().unwrap().len(), 1, "disabling the CSP is reported");
+    }
+
+    #[test]
+    fn login_params_config() {
+        let mut v = base();
+        v["oauth"]["allowed_login_params"] =
+            serde_json::json!({"prompt": {"values": ["login"]}, "max_age": {"max": 60, "enforce": true}});
+        v["oauth"]["claims"] = serde_json::json!({"id_token": {"acr": {"essential": true}}});
+        parse(v.clone()).validate().unwrap();
+
+        let mut bad = v.clone();
+        bad["oauth"]["extra_authorization_params"] = serde_json::json!({"prompt": "consent"});
+        assert!(parse(bad).validate().is_err(), "static and per-login prompt conflict");
+        let mut bad = v.clone();
+        bad["oauth"]["scopes"] = serde_json::json!(["orders"]);
+        assert!(parse(bad).validate().is_err(), "enforcement needs an ID Token");
+        let mut bad = v.clone();
+        bad["oauth"]["claims"] = serde_json::json!("acr");
+        assert!(parse(bad).validate().is_err());
+        let mut bad = v.clone();
+        bad["oauth"]["allowed_login_params"] = serde_json::json!({"prompt": {"values": ["whatever"]}});
+        assert!(parse(bad).validate().is_err());
+        let mut bad = v;
+        bad["oauth"]["extra_authorization_params"] = serde_json::json!({"redirect_uri": "https://evil.example"});
+        assert!(parse(bad).validate().is_err());
     }
 
     #[test]

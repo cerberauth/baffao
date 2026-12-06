@@ -3,7 +3,7 @@
 use std::collections::HashMap;
 use std::time::Duration;
 
-use axum::extract::{Form, Query, State};
+use axum::extract::{Form, Query, RawQuery, State};
 use axum::http::{header, HeaderMap, HeaderValue, StatusCode, Uri};
 use axum::response::{IntoResponse, Response};
 use axum::{Extension, Json};
@@ -40,6 +40,7 @@ pub(crate) async fn login(
     State(b): State<Backend>,
     ip: ClientIp,
     Query(params): Query<LoginParams>,
+    RawQuery(query): RawQuery,
 ) -> ApiResult<Response> {
     let cfg = b.config();
     b.rate_limit("login", cfg.rate_limit.login, ip, None).await?;
@@ -50,7 +51,8 @@ pub(crate) async fn login(
         ),
         None => None,
     };
-    let request = b.oauth().authorization_request(return_to)?;
+    let login_params = cfg.oauth.allowed_login_params.from_query(query.as_deref().unwrap_or(""))?;
+    let request = b.oauth().authorization_request_with_params(return_to, login_params)?;
     let cookie = b.inner.transactions.save(&request.transaction).await?;
     b.emit(AuditEvent::LoginStarted, &b.event_context(ip, None)).await;
     let location = HeaderValue::from_str(request.url.as_str())
@@ -93,7 +95,9 @@ async fn callback_inner(
     let code = b.oauth().validate_authorization_response(&tx, &response)?;
     let tokens = b.oauth().exchange_code(&code, &tx).await?;
     let check = IdTokenCheck { nonce: tx.nonce.as_deref(), code: Some(&code), ..Default::default() };
-    let (_, cookies) = b.establish_session(tokens, check, "authorization_code", ip, headers).await?;
+    let (_, cookies) = b
+        .establish_session_inner(tokens, check, "authorization_code", ip, headers, Some(&tx.authorization_params))
+        .await?;
     let location = tx.return_to.clone().unwrap_or_else(|| cfg.oauth.post_login_redirect.clone());
     Ok((location, cookies))
 }

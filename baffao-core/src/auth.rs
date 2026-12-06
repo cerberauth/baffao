@@ -3,6 +3,7 @@
 //! The client is a confidential client (RFC 10017 §6.1.3.1 / §6.2.3.1). It never uses
 //! the implicit or password grants (§7.2 / §7.3).
 
+use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use http::header::{ACCEPT, AUTHORIZATION, CONTENT_TYPE};
@@ -197,6 +198,32 @@ impl OAuthClient {
     /// Builds an authorization request: opaque random `state`, PKCE S256, `nonce` for
     /// OIDC, resource indicators. Secrets stay in the returned transaction.
     pub fn authorization_request(&self, return_to: Option<String>) -> Result<AuthorizationRequest> {
+        self.authorization_request_with_params(return_to, BTreeMap::new())
+    }
+
+    /// Like [`OAuthClient::authorization_request`], with per-login parameters (e.g. `prompt`,
+    /// `max_age`) that the caller has already validated (see
+    /// [`crate::login_params::LoginParamsPolicy`]). They are recorded in the transaction so
+    /// the callback can check the ID Token against them.
+    pub fn authorization_request_with_params(
+        &self,
+        return_to: Option<String>,
+        params: BTreeMap<String, String>,
+    ) -> Result<AuthorizationRequest> {
+        const PROTOCOL: &[&str] = &[
+            "response_type",
+            "client_id",
+            "redirect_uri",
+            "scope",
+            "state",
+            "code_challenge",
+            "code_challenge_method",
+            "nonce",
+            "resource",
+        ];
+        if let Some(k) = params.keys().find(|k| PROTOCOL.contains(&k.as_str())) {
+            return Err(Error::InvalidRequest(format!("parameter {k} cannot be set per login")));
+        }
         let state = random_token(32);
         let pkce = Pkce::generate();
         let nonce = self.is_oidc().then(|| random_token(32));
@@ -204,6 +231,9 @@ impl OAuthClient {
         {
             let mut q = url.query_pairs_mut();
             for (k, v) in &self.config.extra_authorization_params {
+                q.append_pair(k, v);
+            }
+            for (k, v) in &params {
                 q.append_pair(k, v);
             }
             q.append_pair("response_type", "code");
@@ -233,6 +263,7 @@ impl OAuthClient {
                 resource: self.config.default_resource.clone(),
                 redirect_uri: self.config.redirect_uri.to_string(),
                 created_at: OffsetDateTime::now_utc(),
+                authorization_params: params,
                 extensions: Map::new(),
             },
         })
@@ -534,6 +565,19 @@ mod tests {
         );
         let r = AuthorizationResponse::from_query("error=access_denied&state=forged").unwrap();
         assert!(matches!(c.validate_authorization_response(&tx, &r), Err(Error::InvalidState)));
+    }
+
+    #[test]
+    fn per_login_parameters_are_sent_and_recorded() {
+        let params: BTreeMap<String, String> =
+            [("prompt".into(), "login".into()), ("max_age".into(), "0".into())].into();
+        let req = client(true).authorization_request_with_params(None, params.clone()).unwrap();
+        let q: std::collections::HashMap<_, _> = req.url.query_pairs().into_owned().collect();
+        assert_eq!(q["prompt"], "login");
+        assert_eq!(q["max_age"], "0");
+        assert_eq!(req.transaction.authorization_params, params);
+        let forged: BTreeMap<String, String> = [("redirect_uri".into(), "https://evil.example".into())].into();
+        assert!(client(true).authorization_request_with_params(None, forged).is_err());
     }
 
     #[test]

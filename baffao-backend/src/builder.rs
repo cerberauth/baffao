@@ -269,6 +269,7 @@ impl BackendBuilder {
                     .extra_authorization_params
                     .iter()
                     .map(|(k, v)| (k.clone(), v.clone()))
+                    .chain(o.claims.iter().map(|c| ("claims".to_owned(), c.to_string())))
                     .collect(),
                 default_access_token_lifetime: time::Duration::seconds(o.default_access_token_lifetime_secs as i64),
                 accepted_token_types: o.accepted_token_types.clone(),
