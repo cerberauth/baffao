@@ -13,9 +13,11 @@ keywords.workspace = true
 categories.workspace = true
 
 [features]
-default = ["redis"]
+default = ["redis", "postgres"]
 # Redis storage backend.
 redis = ["baffao-backend/redis"]
+# PostgreSQL storage backend.
+postgres = ["baffao-backend/postgres"]
 # OpenTelemetry (OTLP/HTTP) trace export.
 otel = ["dep:opentelemetry", "dep:opentelemetry_sdk", "dep:opentelemetry-otlp", "dep:tracing-opentelemetry"]
 

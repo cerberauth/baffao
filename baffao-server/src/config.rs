@@ -60,6 +60,8 @@ pub enum StorageKind {
     Memory,
     /// Redis (shared between instances).
     Redis,
+    /// PostgreSQL (shared between instances).
+    Postgres,
 }
 
 fn default_prefix() -> String {
@@ -89,6 +91,23 @@ pub struct StorageSettings {
     /// Entry limit of the in-memory store.
     #[serde(default = "default_max_entries")]
     pub memory_max_entries: usize,
+    /// PostgreSQL connection URL. Prefer the `BAFFAO_POSTGRES_URL` variable when it
+    /// contains a password.
+    #[serde(default)]
+    #[cfg_attr(not(feature = "postgres"), allow(dead_code))]
+    pub postgres_url: Option<String>,
+    /// PEM file with additional CA certificates trusted for the PostgreSQL connection.
+    #[serde(default)]
+    #[cfg_attr(not(feature = "postgres"), allow(dead_code))]
+    pub postgres_ca_file: Option<std::path::PathBuf>,
+    /// Size of the PostgreSQL connection pool.
+    #[serde(default = "default_pg_connections")]
+    #[cfg_attr(not(feature = "postgres"), allow(dead_code))]
+    pub postgres_max_connections: usize,
+}
+
+fn default_pg_connections() -> usize {
+    16
 }
 
 impl Default for StorageSettings {
@@ -98,6 +117,9 @@ impl Default for StorageSettings {
             redis_url: None,
             key_prefix: default_prefix(),
             memory_max_entries: default_max_entries(),
+            postgres_url: None,
+            postgres_ca_file: None,
+            postgres_max_connections: default_pg_connections(),
         }
     }
 }
@@ -199,6 +221,8 @@ pub struct Secrets {
     pub keyring: Option<KeyRing>,
     /// Redis URL.
     pub redis_url: Option<SecretString>,
+    /// PostgreSQL URL.
+    pub postgres_url: Option<SecretString>,
     /// Identity JWT signing keys (session mode).
     pub identity_signer: Option<IdentitySigner>,
 }
@@ -209,6 +233,7 @@ impl std::fmt::Debug for Secrets {
             .field("client_secret", &self.client_secret.as_ref().map(|_| "[REDACTED]"))
             .field("keyring", &self.keyring)
             .field("redis_url", &self.redis_url.as_ref().map(|_| "[REDACTED]"))
+            .field("postgres_url", &self.postgres_url.as_ref().map(|_| "[REDACTED]"))
             .field("identity_signer", &self.identity_signer)
             .finish()
     }
@@ -242,10 +267,11 @@ impl Secrets {
             .map(|spec| KeyRing::parse(&spec).map_err(|e| Error(e.to_string())))
             .transpose()?;
         let redis_url = secret_from_env("BAFFAO_REDIS_URL", env)?.map(SecretString::from);
+        let postgres_url = secret_from_env("BAFFAO_POSTGRES_URL", env)?.map(SecretString::from);
         let identity_signer = secret_from_env("BAFFAO_IDENTITY_SIGNING_KEYS", env)?
             .map(|pem| IdentitySigner::from_pem(&pem).map_err(|e| Error(e.to_string())))
             .transpose()?;
-        Ok(Self { client_secret, keyring, redis_url, identity_signer })
+        Ok(Self { client_secret, keyring, redis_url, postgres_url, identity_signer })
     }
 }
 
@@ -413,6 +439,11 @@ mod tests {
         assert!(Secrets::load(&|k| id.get(k).cloned()).unwrap().identity_signer.is_some());
         let bad: HashMap<&str, String> = [("BAFFAO_IDENTITY_SIGNING_KEYS", "not a key".into())].into();
         assert!(Secrets::load(&|k| bad.get(k).cloned()).is_err());
+
+        let pg: HashMap<&str, String> = [("BAFFAO_POSTGRES_URL", "postgres://u:pw@db/baffao".into())].into();
+        let s = Secrets::load(&|k| pg.get(k).cloned()).unwrap();
+        assert!(s.postgres_url.is_some());
+        assert!(!format!("{s:?}").contains("pw@"));
 
         let key = baffao_backend::baffao_core::crypto::b64url_encode(&[7u8; 32]);
         let keys: HashMap<&str, String> = [("BAFFAO_ENCRYPTION_KEYS", format!("k1:{key}"))].into();
