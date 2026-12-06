@@ -602,3 +602,134 @@ async fn health_and_security_headers() {
     assert_eq!(r.headers["x-content-type-options"], "nosniff");
     assert!(r.headers.get("x-xss-protection").is_none());
 }
+
+// ---- Session-only mode (RFC 10017 §7.1) -------------------------------------------------
+
+fn session_config(mock: &MockAs, app: &MockApp) -> Value {
+    json!({
+        "mode": "session",
+        "dev_mode": true,
+        "oauth": {
+            "issuer": mock.issuer(),
+            "client_id": CLIENT_ID,
+            "redirect_uri": format!("{ORIGIN}/baffao/auth/callback"),
+            "scopes": ["openid", "orders", "profile"],
+            "return_to_allowed_paths": ["/"]
+        },
+        "session": {"same_site": "lax"},
+        "upstream": {
+            "url": format!("http://{}/", app.addr),
+            "public_paths": ["/public"],
+            "identity_headers": {"claims": ["name", "email"]},
+            "identity_jwt": {"claims": ["email"], "lifetime_secs": 30},
+            "access_token_routes": [{"prefix": "/api/orders", "scopes": ["orders"], "resource": "https://orders.example"}],
+            "forward_cookies": true
+        },
+        "rate_limit": {"enabled": false}
+    })
+}
+
+#[tokio::test]
+async fn session_mode_identity_to_upstream() {
+    use jsonwebtoken::jwk::JwkSet;
+    use jsonwebtoken::{decode, decode_header, Algorithm, DecodingKey, Validation};
+
+    let mock = MockAs::start().await;
+    let app = MockApp::start().await;
+    let backend = build(session_config(&mock, &app)).await;
+    let mut c = Client::new(&backend);
+    let spoofed: &[(&str, &str)] = &[
+        ("x-baffao-sub", "admin"),
+        ("X-Baffao-Email", "evil@example.com"),
+        ("x-baffao-identity", "forged.jwt.value"),
+        ("authorization", "Bearer stolen"),
+    ];
+
+    // Anonymous: navigations are redirected to the login, other requests get 401; neither
+    // reaches the upstream.
+    let r =
+        c.send(Method::GET, "/dashboard?tab=1", &[("accept", "text/html"), ("sec-fetch-mode", "navigate")], None).await;
+    assert_eq!(r.status, StatusCode::FOUND);
+    assert_eq!(r.headers["location"], "/baffao/auth/login?return_to=%2Fdashboard%3Ftab%3D1");
+    let r = c.send(Method::GET, "/dashboard", &[("accept", "application/json")], None).await;
+    assert_eq!(r.status, StatusCode::UNAUTHORIZED);
+    assert_eq!(r.body["error"], "unauthenticated");
+    assert_eq!(app.count(), 0);
+
+    // Public paths are forwarded anonymously, without spoofed identity headers.
+    let r = c.send(Method::GET, "/public/home", spoofed, None).await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.text);
+    let h = &r.body["headers"];
+    for name in ["x-baffao-sub", "x-baffao-email", "x-baffao-identity", "authorization"] {
+        assert!(h.get(name).is_none(), "{name} must be dropped: {h}");
+    }
+
+    // Login through the redirect, back to the page.
+    let r = c.send(Method::GET, "/dashboard", &[("accept", "text/html")], None).await;
+    let login = r.headers["location"].to_str().unwrap().to_owned();
+    let r = c.send(Method::GET, &login, &[], None).await;
+    let r = c.callback(&mock.approve(r.headers["location"].to_str().unwrap())).await;
+    assert_eq!(r.status, StatusCode::SEE_OTHER);
+    assert_eq!(r.headers["location"], "/dashboard");
+
+    // Authenticated: mapped identity headers, spoofed ones dropped, no token by default.
+    c.jar.0.insert("app_session".into(), "42".into());
+    let r = c.send(Method::GET, "/dashboard", spoofed, None).await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.text);
+    let h = r.body["headers"].clone();
+    assert_eq!(h["x-baffao-sub"], "user-123");
+    assert_eq!(h["x-baffao-name"], "Test%20User");
+    assert_eq!(h["x-baffao-email"], "user@example.com");
+    assert!(h.get("authorization").is_none(), "no access token outside access_token_routes");
+    assert_eq!(h["cookie"], "app_session=42", "only the application's cookies are forwarded");
+    assert_eq!(r.headers["cache-control"], "no-store");
+
+    // The identity JWT verifies against the published JWK Set.
+    let jwt = h["x-baffao-identity"].as_str().unwrap();
+    let r = c.send(Method::GET, "/baffao/jwks.json", &[], None).await;
+    let jwks: JwkSet = serde_json::from_value(r.body).unwrap();
+    let kid = decode_header(jwt).unwrap().kid.unwrap();
+    let key = DecodingKey::from_jwk(jwks.find(&kid).unwrap()).unwrap();
+    let mut v = Validation::new(Algorithm::EdDSA);
+    v.set_audience(&[format!("http://{}", app.addr)]);
+    v.set_issuer(&[ORIGIN]);
+    let claims = decode::<Value>(jwt, &key, &v).unwrap().claims;
+    assert_eq!(claims["sub"], "user-123");
+    assert_eq!(claims["email"], "user@example.com");
+    assert!(claims.get("name").is_none(), "only the configured claims");
+    assert!(claims["exp"].as_i64().unwrap() - claims["iat"].as_i64().unwrap() <= 60);
+
+    // Access token injection on configured routes only, exactly scoped.
+    let r = c.send(Method::GET, "/api/orders/7", &[], None).await;
+    let auth = r.body["headers"]["authorization"].as_str().unwrap();
+    let issued = mock.introspect(auth.strip_prefix("Bearer ").unwrap()).unwrap();
+    assert_eq!(issued.scope, "orders");
+    assert_eq!(issued.resource.as_deref(), Some("https://orders.example"));
+
+    // Upstream cookies are returned, except Baffao's names.
+    let r = c.send(Method::GET, "/set-cookie", &[], None).await;
+    let set: Vec<_> = r.headers.get_all("set-cookie").iter().map(|v| v.to_str().unwrap().to_owned()).collect();
+    assert!(set.iter().any(|c| c.starts_with("app_pref=")));
+    assert!(!set.iter().any(|c| c.starts_with("__Host-Http-baffao-session=forged")), "{set:?}");
+
+    // Cross-site state-changing requests are refused before the upstream.
+    let before = app.count();
+    let r = c.send(Method::POST, "/form", &[("origin", "https://evil.test")], Some(json!({"a": 1}))).await;
+    assert_eq!(r.status, StatusCode::FORBIDDEN);
+    let r = c.send(Method::POST, "/form", &[("sec-fetch-site", "same-site")], Some(json!({"a": 1}))).await;
+    assert_eq!(r.status, StatusCode::FORBIDDEN);
+    assert_eq!(app.count(), before);
+    let r = c
+        .send(Method::POST, "/form", &[("origin", ORIGIN), ("sec-fetch-site", "same-origin")], Some(json!({"a": 1})))
+        .await;
+    assert_eq!(r.status, StatusCode::OK);
+    // Path traversal is rejected.
+    assert_eq!(c.send(Method::GET, "/a/%2e%2e/b", &[], None).await.status, StatusCode::BAD_REQUEST);
+
+    // Same session, CSRF and logout behaviour as the BFF.
+    assert_eq!(c.get("/baffao/auth/check").await.body["claims"]["sub"], "user-123");
+    let r = c.send(Method::POST, "/baffao/auth/logout", &[CSRF], None).await;
+    assert_eq!(r.status, StatusCode::OK);
+    let r = c.send(Method::GET, "/dashboard", &[("accept", "application/json")], None).await;
+    assert_eq!(r.status, StatusCode::UNAUTHORIZED);
+}

@@ -3,11 +3,12 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use axum::http::HeaderMap;
+use axum::http::{HeaderMap, HeaderName, HeaderValue};
 use baffao_core::auth::{OAuthClient, TokenResponse};
 use baffao_core::csrf::{session_token, CsrfPolicy};
 use baffao_core::events::{AuditEvent, AuditSink, EventContext};
 use baffao_core::hooks::OutboundRequestSigner;
+use baffao_core::identity::{claim_header_name, encode_claim_value, IdentitySigner};
 use baffao_core::oidc::{IdTokenCheck, IdTokenValidator};
 use baffao_core::policy::RequestPolicy;
 use baffao_core::proxy::RouteTable;
@@ -21,7 +22,7 @@ use serde_json::{Map, Value};
 use time::OffsetDateTime;
 
 use crate::client_ip::ClientIp;
-use crate::config::BackendConfig;
+use crate::config::{BackendConfig, Mode};
 use crate::login_method::LoginMethod;
 
 pub(crate) struct Inner {
@@ -41,7 +42,11 @@ pub(crate) struct Inner {
     pub policies: Vec<Arc<dyn RequestPolicy>>,
     pub signers: Vec<Arc<dyn OutboundRequestSigner>>,
     pub login_methods: Vec<Arc<dyn LoginMethod>>,
+    pub identity_signer: Option<IdentitySigner>,
 }
+
+/// Session extension holding the identity claims sent to a session-mode upstream.
+pub(crate) const IDENTITY_EXTENSION: &str = "baffao_identity";
 
 /// The backend: cheap to clone, shared by every request.
 #[derive(Clone)]
@@ -177,6 +182,17 @@ impl Backend {
         }
         let exposed: Map<String, Value> =
             cfg.oauth.session_claims.iter().filter_map(|c| claims.get(c).map(|v| (c.clone(), v.clone()))).collect();
+        let identity: Option<Map<String, Value>> = match (&cfg.mode, &cfg.upstream) {
+            (Mode::Session, Some(u)) => Some(
+                u.identity_headers
+                    .claims
+                    .iter()
+                    .chain(u.identity_jwt.iter().flat_map(|j| j.claims.iter()))
+                    .filter_map(|c| claims.get(c).map(|v| (c.clone(), v.clone())))
+                    .collect(),
+            ),
+            _ => None,
+        };
 
         let now = OffsetDateTime::now_utc();
         let max = now + time::Duration::seconds(cfg.session.max_lifetime_secs as i64);
@@ -197,6 +213,9 @@ impl Backend {
         session.sid = sid;
         session.claims = exposed;
         session.id_token = tokens.id_token;
+        if let Some(identity) = identity {
+            session.extensions.insert(IDENTITY_EXTENSION.into(), Value::Object(identity));
+        }
 
         if let Some(old) = self.inner.sessions.load(request_headers).await? {
             self.inner.sessions.delete(&old).await?;
@@ -213,6 +232,46 @@ impl Backend {
         }
         self.emit(AuditEvent::LoginSucceeded { method: method.into() }, &self.event_context(ip, Some(&session))).await;
         Ok((session, cookies))
+    }
+
+    /// Identity of a session for a session-mode upstream: `<prefix>sub` and the configured
+    /// claim headers, and the signed identity JWT when enabled. Empty outside session mode.
+    /// Also suitable for forward-auth responses.
+    pub fn identity_headers(&self, session: &Session) -> Result<HeaderMap> {
+        let mut headers = HeaderMap::new();
+        let Some(u) = self.inner.config.upstream.as_ref().filter(|_| self.inner.config.mode == Mode::Session) else {
+            return Ok(headers);
+        };
+        let Some(sub) = session.subject.as_deref() else { return Ok(headers) };
+        let empty = Map::new();
+        let claims = session.extensions.get(IDENTITY_EXTENSION).and_then(Value::as_object).unwrap_or(&empty);
+        let header = |name: String, value: String| -> Result<(HeaderName, HeaderValue)> {
+            let name =
+                HeaderName::from_bytes(name.as_bytes()).map_err(|_| Error::Config("identity header name".into()))?;
+            let mut value = HeaderValue::from_str(&value).map_err(|_| Error::Config("identity header value".into()))?;
+            value.set_sensitive(true);
+            Ok((name, value))
+        };
+        let h = &u.identity_headers;
+        if h.enabled {
+            let (n, v) = header(claim_header_name(&h.prefix, "sub"), encode_claim_value(&Value::from(sub)))?;
+            headers.insert(n, v);
+            for c in &h.claims {
+                if let Some(v) = claims.get(c).filter(|v| !v.is_null()) {
+                    let (n, v) = header(claim_header_name(&h.prefix, c), encode_claim_value(v))?;
+                    headers.insert(n, v);
+                }
+            }
+        }
+        if let (Some(j), Some(signer)) = (&u.identity_jwt, &self.inner.identity_signer) {
+            let selected: Map<String, Value> =
+                j.claims.iter().filter_map(|c| claims.get(c).map(|v| (c.clone(), v.clone()))).collect();
+            let issuer = self.inner.config.public_origin();
+            let token = signer.sign(&issuer, &u.identity_jwt_audience(), sub, j.lifetime_secs, &selected)?;
+            let (n, v) = header(j.header.to_ascii_lowercase(), token)?;
+            headers.insert(n, v);
+        }
+        Ok(headers)
     }
 
     /// Terminates a session: revokes its tokens at the AS (when configured) and deletes it.

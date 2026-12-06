@@ -7,6 +7,8 @@ Baffao is a Rust implementation of the backend patterns of
   proxies API calls to an explicit allow-list of resource servers. JavaScript never sees a token.
 - **Token-Mediating Backend (TMB)** (§6.2): Baffao is the OAuth client and hands short-lived, exactly-scoped access
   tokens to the frontend.
+- **Session-only** (§7.1): OpenID Connect login and a cookie session in front of one upstream application, which
+  receives identity headers or a short-lived signed identity JWT instead of OAuth tokens.
 
 It is distributed as a library (`baffao-core`, `baffao-backend`) and as a ready-to-deploy server (`baffao-server`).
 
@@ -22,6 +24,7 @@ It is distributed as a library (`baffao-core`, `baffao-backend`) and as a ready-
 | Tokens | Exact-scope caching (a broader cached token is never reused), down-scoping via refresh, refresh slightly before expiry, single-flight refresh across instances, refresh token rotation, session invalidated on `invalid_grant`. |
 | CSRF | A static custom header (`X-Baffao-CSRF: 1`) is required on **every** request to the session, token, logout and proxy endpoints, plus strict CORS, `Sec-Fetch-Site` and `Origin` checks. A session-bound token mode is available as an alternative. |
 | Proxy (BFF) | Explicit routes (`prefix` → `upstream`, methods, scopes, resource); HTTPS upstreams; path traversal and encoded-separator rejection; no redirect following; header allow-lists (cookies are never forwarded); streamed, size-limited bodies; one refresh-and-retry on `401 invalid_token`. |
+| Session mode | Reverse proxy to one upstream application: `sub` and allow-listed claims as headers (inbound look-alikes are stripped), optional Ed25519 identity JWT (`exp` ≤ 60 s) with a JWKS endpoint, optional access token per route, login redirect for anonymous navigations. |
 | Logout | `POST` + CSRF; RFC 7009 revocation of the refresh and access tokens; optional OIDC RP-initiated logout and back-channel logout receiver. |
 | Hardening | Rate limiting per IP and session (trusted-proxy aware), body limits and timeouts, `Cache-Control: no-store` and `Referrer-Policy: no-referrer` on auth endpoints, CSP for served static files, stable error codes (no internal details), redacted request logging. |
 | Operations | JSON logs, Prometheus metrics on a separate listener, optional OTLP trace export, health check, graceful shutdown. |

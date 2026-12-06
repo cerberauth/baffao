@@ -30,6 +30,10 @@ pub enum Mode {
     /// access tokens to the frontend.
     #[serde(alias = "tmi")]
     Tmb,
+    /// Session-only (RFC 10017 §7.1): OpenID Connect login and a cookie session in front of
+    /// a single upstream application, which receives the user identity in headers or a
+    /// signed JWT instead of OAuth tokens.
+    Session,
 }
 
 /// Complete backend configuration.
@@ -61,6 +65,9 @@ pub struct BackendConfig {
     /// Token-mediating backend.
     #[serde(default)]
     pub tmb: TmbSettings,
+    /// Upstream application (session-only mode).
+    #[serde(default)]
+    pub upstream: Option<UpstreamSettings>,
     /// Rate limiting.
     #[serde(default)]
     pub rate_limit: RateLimitSettings,
@@ -326,6 +333,42 @@ pub enum ForwardedPolicy {
     Forwarded,
 }
 
+/// Request headers never forwarded to upstreams, whatever `proxy.forward_request_headers`
+/// says: browser credentials, hop-by-hop headers and the forwarding headers that Baffao
+/// sets itself.
+pub const NEVER_FORWARDED_REQUEST_HEADERS: &[&str] = &[
+    "cookie",
+    "authorization",
+    "proxy-authorization",
+    "host",
+    "connection",
+    "keep-alive",
+    "proxy-connection",
+    "te",
+    "trailer",
+    "transfer-encoding",
+    "upgrade",
+    "content-length",
+    "forwarded",
+    "x-forwarded-for",
+    "x-forwarded-host",
+    "x-forwarded-proto",
+];
+
+/// Response headers never returned to the browser, whatever
+/// `proxy.forward_response_headers` says.
+pub const NEVER_RETURNED_RESPONSE_HEADERS: &[&str] = &[
+    "set-cookie",
+    "set-cookie2",
+    "connection",
+    "keep-alive",
+    "proxy-authenticate",
+    "trailer",
+    "transfer-encoding",
+    "upgrade",
+    "content-length",
+];
+
 default_fn!(default_proxy_path, String, "/api".into());
 default_fn!(default_req_limit, usize, 1024 * 1024);
 default_fn!(default_resp_limit, usize, 10 * 1024 * 1024);
@@ -424,6 +467,131 @@ pub struct TmbSettings {
     /// Resource indicators the frontend may request.
     #[serde(default)]
     pub allowed_resources: Vec<String>,
+}
+
+default_fn!(default_identity_prefix, String, "x-baffao-".into());
+default_fn!(default_identity_jwt_header, String, "x-baffao-identity".into());
+default_fn!(default_identity_jwt_lifetime, u64, 30);
+
+/// Identity headers sent to the upstream application.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct IdentityHeaderSettings {
+    /// Send identity headers.
+    #[serde(default = "default_true")]
+    pub enabled: bool,
+    /// Header name prefix: `<prefix>sub`, `<prefix>email`, … Every inbound header with
+    /// this prefix is removed before forwarding.
+    #[serde(default = "default_identity_prefix")]
+    pub prefix: String,
+    /// Claims sent in addition to `sub` (ID Token, then UserInfo).
+    #[serde(default)]
+    pub claims: Vec<String>,
+}
+
+impl Default for IdentityHeaderSettings {
+    fn default() -> Self {
+        serde_json::from_value(serde_json::json!({})).expect("defaults")
+    }
+}
+
+/// Signed identity JWT sent to the upstream application.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct IdentityJwtSettings {
+    /// Request header carrying the JWT. Removed from inbound requests.
+    #[serde(default = "default_identity_jwt_header")]
+    pub header: String,
+    /// `aud` claim (default: the upstream origin).
+    #[serde(default)]
+    pub audience: Option<String>,
+    /// Lifetime in seconds (at most 60).
+    #[serde(default = "default_identity_jwt_lifetime")]
+    pub lifetime_secs: u64,
+    /// Claims included in addition to `sub`.
+    #[serde(default)]
+    pub claims: Vec<String>,
+}
+
+/// Route of the upstream application that also receives the session's access token.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AccessTokenRoute {
+    /// Path prefix (segment boundary).
+    pub prefix: String,
+    /// Scope of the token (empty: the token obtained at login).
+    #[serde(default)]
+    pub scopes: Vec<String>,
+    /// RFC 8707 resource indicator.
+    #[serde(default)]
+    pub resource: Option<String>,
+}
+
+fn default_upstream_request_headers() -> Vec<String> {
+    let mut h = default_forward_headers();
+    h.extend(["user-agent", "cache-control", "pragma"].map(String::from));
+    h
+}
+
+fn default_upstream_response_headers() -> Vec<String> {
+    let mut h = default_return_headers();
+    h.extend(
+        ["content-disposition", "content-security-policy", "link", "refresh", "x-frame-options", "permissions-policy"]
+            .map(String::from),
+    );
+    h
+}
+
+/// Upstream application of the session-only mode.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct UpstreamSettings {
+    /// Base URL of the application. Every request outside `base_path` is forwarded to it.
+    pub url: Url,
+    /// Path prefixes forwarded without a session (the identity is still sent when there is
+    /// one).
+    #[serde(default)]
+    pub public_paths: Vec<String>,
+    /// Identity headers.
+    #[serde(default)]
+    pub identity_headers: IdentityHeaderSettings,
+    /// Signed identity JWT (disabled when absent).
+    #[serde(default)]
+    pub identity_jwt: Option<IdentityJwtSettings>,
+    /// Routes that also receive `Authorization: Bearer <access token>`.
+    #[serde(default)]
+    pub access_token_routes: Vec<AccessTokenRoute>,
+    /// Forward the browser's cookies (except Baffao's) and return the upstream's
+    /// `Set-Cookie` headers (except for Baffao's cookie names).
+    #[serde(default)]
+    pub forward_cookies: bool,
+    /// Request headers forwarded to the application (allow-list).
+    #[serde(default = "default_upstream_request_headers")]
+    pub forward_request_headers: Vec<String>,
+    /// Response headers returned from the application (allow-list).
+    #[serde(default = "default_upstream_response_headers")]
+    pub forward_response_headers: Vec<String>,
+}
+
+impl UpstreamSettings {
+    /// Header names reserved for the identity (exact names; the prefix covers the rest).
+    pub fn identity_jwt_header(&self) -> Option<&str> {
+        self.identity_jwt.as_ref().map(|j| j.header.as_str())
+    }
+
+    /// Whether `name` is an identity header (to be removed from inbound requests).
+    pub fn is_identity_header(&self, name: &str) -> bool {
+        name.starts_with(&self.identity_headers.prefix)
+            || self.identity_jwt_header().is_some_and(|h| h.eq_ignore_ascii_case(name))
+    }
+
+    /// `aud` of the identity JWT.
+    pub fn identity_jwt_audience(&self) -> String {
+        self.identity_jwt
+            .as_ref()
+            .and_then(|j| j.audience.clone())
+            .unwrap_or_else(|| self.url.origin().ascii_serialization())
+    }
 }
 
 default_fn!(rl_login, RateLimit, RateLimit::new(30, 60));
@@ -534,6 +702,104 @@ fn check_origin(o: &str, dev_mode: bool) -> Result<(), ConfigError> {
 }
 
 impl BackendConfig {
+    fn validate_session_mode(&self, scope: &ScopeSet, warnings: &mut Vec<String>) -> Result<(), ConfigError> {
+        let dev = self.dev_mode;
+        let u =
+            self.upstream.as_ref().ok_or_else(|| ConfigError("session mode requires an `upstream` section".into()))?;
+        if !scope.contains("openid") {
+            return err("session mode requires the `openid` scope (the identity comes from the ID Token)");
+        }
+        if self.static_files.is_some() {
+            return err("static_files cannot be used in session mode: the upstream serves every other path");
+        }
+        if !self.proxy.routes.is_empty() || !self.tmb.allowed_scopes.is_empty() {
+            warnings.push("proxy routes and tmb settings are ignored in session mode".into());
+        }
+        if self.base_path.is_empty() {
+            return err(
+                "session mode requires a non-empty base_path, so Baffao's endpoints do not shadow the application",
+            );
+        }
+        let url = &u.url;
+        if url.scheme() != "https" && !(dev && url.scheme() == "http") {
+            return err("upstream.url must use https");
+        }
+        if url.host_str().is_none() || !url.username().is_empty() || url.password().is_some() {
+            return err("upstream.url must have a host and no credentials");
+        }
+        if url.query().is_some() || url.fragment().is_some() {
+            return err("upstream.url must not have a query or fragment");
+        }
+        for p in u.public_paths.iter().chain(u.access_token_routes.iter().map(|r| &r.prefix)) {
+            if !p.starts_with('/') || baffao_core::proxy::validate_path(p).is_err() {
+                return err(format!("upstream path prefix {p:?} must be a clean absolute path"));
+            }
+        }
+        let h = &u.identity_headers;
+        let valid_prefix = h.prefix.len() > 1
+            && h.prefix.ends_with('-')
+            && h.prefix.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-');
+        if !valid_prefix || h.prefix.starts_with("sec-") || h.prefix.starts_with("proxy-") {
+            return err("upstream.identity_headers.prefix must be lowercase letters, digits and '-', ending with '-'");
+        }
+        if h.prefix.starts_with("x-forwarded-") {
+            return err("upstream.identity_headers.prefix overlaps another header");
+        }
+        let protocol = |c: &str| matches!(c, "nonce" | "at_hash" | "c_hash");
+        for c in &h.claims {
+            if !baffao_core::identity::is_header_claim_name(c) || protocol(c) {
+                return err(format!("upstream.identity_headers.claims: {c:?} cannot be sent as a header"));
+            }
+        }
+        if let Some(j) = &u.identity_jwt {
+            let name = http::HeaderName::from_bytes(j.header.as_bytes())
+                .map_err(|_| ConfigError("upstream.identity_jwt.header is not a valid header name".into()))?;
+            if NEVER_FORWARDED_REQUEST_HEADERS.contains(&name.as_str()) || name.as_str().starts_with("sec-") {
+                return err("upstream.identity_jwt.header must be a custom header");
+            }
+            if j.lifetime_secs == 0 || j.lifetime_secs > baffao_core::identity::MAX_IDENTITY_JWT_LIFETIME_SECS {
+                return err("upstream.identity_jwt.lifetime_secs must be within 1..=60");
+            }
+            if j.claims.iter().any(|c| protocol(c)) {
+                return err("upstream.identity_jwt.claims must not contain protocol claims");
+            }
+        } else if !h.enabled {
+            warnings.push(
+                "session mode without identity headers nor identity JWT: the upstream does not learn who the user is"
+                    .into(),
+            );
+        }
+        for r in &u.access_token_routes {
+            let rs: ScopeSet = r.scopes.iter().cloned().collect();
+            if !rs.is_subset(scope) {
+                return err(format!(
+                    "upstream.access_token_routes {}: scopes must be a subset of oauth.scopes",
+                    r.prefix
+                ));
+            }
+        }
+        for (key, list, denied) in [
+            ("forward_request_headers", &u.forward_request_headers, NEVER_FORWARDED_REQUEST_HEADERS),
+            ("forward_response_headers", &u.forward_response_headers, NEVER_RETURNED_RESPONSE_HEADERS),
+        ] {
+            for name in list {
+                let name = http::HeaderName::from_bytes(name.as_bytes())
+                    .map_err(|_| ConfigError(format!("upstream.{key}: invalid header name {name:?}")))?;
+                if denied.contains(&name.as_str()) || u.is_identity_header(name.as_str()) {
+                    return err(format!("upstream.{key} must not contain {name}"));
+                }
+            }
+        }
+        if self.session.same_site == SameSitePolicy::Strict {
+            warnings.push(
+                "session mode with SameSite=Strict: users following a link from another site arrive without their \
+                 session and go through the login again; consider session.same_site = \"lax\""
+                    .into(),
+            );
+        }
+        Ok(())
+    }
+
     /// Origin of the backend itself (from the redirect URI).
     pub fn public_origin(&self) -> String {
         self.oauth.redirect_uri.origin().ascii_serialization()
@@ -692,6 +958,7 @@ impl BackendConfig {
                     warnings.push("tmb settings are ignored in BFF mode".into());
                 }
             }
+            Mode::Session => self.validate_session_mode(&scope, &mut warnings)?,
             Mode::Tmb => {
                 warnings.push("token-mediating backend exposes access tokens to JavaScript; prefer the BFF pattern (RFC 10017 §6.2.4.4)".into());
                 if !self.proxy.routes.is_empty() {
@@ -702,6 +969,10 @@ impl BackendConfig {
                     return err("tmb.allowed_scopes must be a subset of oauth.scopes");
                 }
             }
+        }
+
+        if self.mode != Mode::Session && self.upstream.is_some() {
+            warnings.push("upstream settings are only used in session mode".into());
         }
 
         if self.http.request_body_limit_bytes == 0 || self.http.request_timeout_secs == 0 {
@@ -782,6 +1053,54 @@ mod tests {
         let mut v = base();
         v["oauth"]["post_login_redirect"] = "//evil.com".into();
         assert!(parse(v).validate().is_err());
+    }
+
+    #[test]
+    fn session_mode_config() {
+        let mut v = base();
+        v["mode"] = "session".into();
+        v["base_path"] = "/baffao".into();
+        v["oauth"]["scopes"] = serde_json::json!(["openid"]);
+        v["static_files"] = serde_json::Value::Null;
+        assert!(parse(v.clone()).validate().is_err(), "upstream required");
+        v["upstream"] = serde_json::json!({
+            "url": "https://app.internal",
+            "identity_headers": {"prefix": "x-baffao-", "claims": []},
+            "identity_jwt": {"header": "x-baffao-identity", "lifetime_secs": 30},
+            "forward_request_headers": ["accept"],
+            "access_token_routes": [],
+            "public_paths": []
+        });
+        let warnings = parse(v.clone()).validate().unwrap();
+        assert!(warnings.iter().any(|w| w.contains("ignored in session mode")));
+        let c = parse(v.clone());
+        let u = c.upstream.as_ref().unwrap();
+        assert!(u.is_identity_header("x-baffao-sub") && u.is_identity_header("x-baffao-identity"));
+        assert_eq!(u.identity_jwt_audience(), "https://app.internal");
+
+        for (pointer, value) in [
+            ("/upstream/url", serde_json::json!("http://app.internal")),
+            ("/upstream/url", serde_json::json!("https://u:p@app.internal")),
+            ("/upstream/identity_headers/prefix", serde_json::json!("X-User")),
+            ("/upstream/identity_headers/prefix", serde_json::json!("sec-")),
+            ("/upstream/identity_headers/claims", serde_json::json!(["https://example.com/roles"])),
+            ("/upstream/identity_jwt/lifetime_secs", serde_json::json!(300)),
+            ("/upstream/identity_jwt/header", serde_json::json!("authorization")),
+            ("/upstream/forward_request_headers", serde_json::json!(["accept", "x-baffao-sub"])),
+            ("/upstream/forward_request_headers", serde_json::json!(["cookie"])),
+            ("/upstream/access_token_routes", serde_json::json!([{"prefix": "/api", "scopes": ["admin"]}])),
+            ("/upstream/public_paths", serde_json::json!(["/a/../b"])),
+            ("/base_path", serde_json::json!("")),
+            ("/oauth/scopes", serde_json::json!(["orders"])),
+            ("/static_files", serde_json::json!({"path": "dist"})),
+        ] {
+            let mut bad = v.clone();
+            *bad.pointer_mut(pointer).unwrap_or_else(|| panic!("{pointer}")) = value;
+            if pointer == "/base_path" {
+                bad["oauth"]["redirect_uri"] = "https://app.example/auth/callback".into();
+            }
+            assert!(parse(bad).validate().is_err(), "{pointer} must be rejected");
+        }
     }
 
     #[test]

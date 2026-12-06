@@ -84,6 +84,60 @@ async fn rs_handler(State((mock, calls)): State<(MockAs, Arc<Mutex<Vec<Value>>>)
     Json(record).into_response()
 }
 
+/// Mock upstream application for the session mode: echoes the request, sets cookies on
+/// `/set-cookie`.
+#[derive(Clone)]
+pub struct MockApp {
+    pub addr: SocketAddr,
+    pub calls: Arc<Mutex<Vec<Value>>>,
+}
+
+impl MockApp {
+    pub async fn start() -> Self {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let calls = Arc::new(Mutex::new(Vec::new()));
+        let app = Router::new().fallback(any(app_handler)).with_state(calls.clone());
+        tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        Self { addr, calls }
+    }
+
+    pub fn count(&self) -> usize {
+        self.calls.lock().unwrap().len()
+    }
+}
+
+async fn app_handler(State(calls): State<Arc<Mutex<Vec<Value>>>>, req: Request) -> Response {
+    let (parts, body) = req.into_parts();
+    let body = body.collect().await.unwrap().to_bytes();
+    let mut headers = serde_json::Map::new();
+    for (k, v) in &parts.headers {
+        let v = v.to_str().unwrap_or("").to_owned();
+        match headers.get_mut(k.as_str()) {
+            Some(Value::String(prev)) => *prev = format!("{prev}|{v}"),
+            _ => {
+                headers.insert(k.to_string(), Value::String(v));
+            }
+        }
+    }
+    let record = json!({
+        "method": parts.method.as_str(),
+        "path": parts.uri.path(),
+        "query": parts.uri.query(),
+        "headers": headers,
+        "body_len": body.len(),
+    });
+    calls.lock().unwrap().push(record.clone());
+    if parts.uri.path() == "/set-cookie" {
+        let mut r = Json(record).into_response();
+        for c in ["app_pref=dark; Path=/", "__Host-Http-baffao-session=forged; Path=/; Secure"] {
+            r.headers_mut().append("set-cookie", c.parse().unwrap());
+        }
+        return r;
+    }
+    Json(record).into_response()
+}
+
 pub fn base_config(mock: &MockAs, rs: &MockRs) -> Value {
     json!({
         "mode": "bff",

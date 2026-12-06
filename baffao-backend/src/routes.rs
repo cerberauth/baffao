@@ -20,6 +20,7 @@ use crate::handlers::{self, auth, tmb};
 use crate::middleware::csrf::{csrf_bootstrap, csrf_strict};
 use crate::middleware::policy::policy_middleware;
 use crate::proxy::proxy;
+use crate::session_proxy;
 use crate::state::Backend;
 
 fn hv(s: &'static str) -> HeaderValue {
@@ -72,6 +73,16 @@ pub(crate) fn router(b: Backend) -> Router {
     }
 
     app = app.route("/healthz", get(handlers::health));
+
+    if cfg.mode == Mode::Session {
+        if cfg.upstream.as_ref().is_some_and(|u| u.identity_jwt.is_some()) {
+            app = app.route(&format!("{base}/jwks.json"), get(session_proxy::jwks));
+        }
+        // Everything else goes to the upstream application.
+        app = app
+            .fallback(session_proxy::upstream_proxy)
+            .layer(RequestBodyLimitLayer::new(cfg.proxy.max_request_body_bytes));
+    }
 
     if let Some(sf) = &cfg.static_files {
         let dir = ServeDir::new(&sf.path);

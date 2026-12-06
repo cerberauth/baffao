@@ -38,6 +38,7 @@ pub mod error;
 pub mod events;
 pub mod hooks;
 pub mod http_client;
+pub mod identity;
 pub mod jwk;
 pub mod oidc;
 pub mod pkce;

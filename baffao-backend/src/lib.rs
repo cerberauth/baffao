@@ -9,6 +9,9 @@
   resource servers.
 * **Token-Mediating Backend** ([`Mode::Tmb`]): the backend is the OAuth client and hands
   short-lived, exactly-scoped access tokens to the frontend.
+* **Session-only** ([`Mode::Session`], RFC 10017 §7.1): OpenID Connect login and a cookie
+  session in front of one upstream application, which receives identity headers or a
+  signed identity JWT.
 
 ## Endpoints (under `base_path`, default `/baffao`)
 
@@ -21,6 +24,8 @@
 | `POST /auth/logout` | Revokes tokens, deletes the session, returns the logout URL (CSRF header required) |
 | `POST /auth/backchannel-logout` | OIDC back-channel logout receiver (optional) |
 | `ANY /api/{route}/…` | BFF only: proxy to allow-listed upstreams (CSRF header required) |
+| `GET /jwks.json` | Session mode with an identity JWT: public keys of the identity JWT |
+| `ANY` outside `base_path` | Session mode: reverse proxy to the upstream application, with the user identity |
 | `GET /healthz` | Liveness |
 
 ## Extension points
@@ -41,6 +46,7 @@ mod login_method;
 mod middleware;
 mod proxy;
 mod routes;
+mod session_proxy;
 mod state;
 mod tokens;
 

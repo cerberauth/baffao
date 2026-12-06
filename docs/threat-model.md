@@ -12,6 +12,29 @@ backend. With the TMB, access tokens are handed to JavaScript and can be stolen 
 Only use the TMB when the frontend must call resource servers directly. Then keep access tokens short-lived and
 narrowly scoped (`tmb.allowed_scopes`, `tmb.allowed_resources`).
 
+## Session mode: when to use it
+
+`mode: "session"` follows RFC 10017 §7.1: for a single-domain application (server-rendered or with its own backend
+API) that does not need OAuth between the browser and its backend, OpenID Connect login plus a cookie session is
+simpler than a BFF. Pick it when the application only needs to know **who** the user is. Pick the BFF when the
+browser calls OAuth-protected APIs, or when several resource servers are involved. Both keep tokens out of the
+browser; session mode only exposes the user's identity to the upstream (and the access token on the routes listed
+in `upstream.access_token_routes`).
+
+What the upstream must trust and do:
+
+- **Header spoofing.** Baffao removes every inbound header starting with `upstream.identity_headers.prefix`, and
+  the identity JWT header, before adding its own. This only helps if the identity headers cannot reach the
+  application any other way.
+- **Upstream reachable without Baffao.** If clients (or other internal services) can reach the application
+  directly, they can send any identity header. Make the application reachable only from Baffao (private network,
+  firewall, mTLS) **or** verify the identity JWT instead of trusting headers: signature against
+  `<base_path>/jwks.json`, `iss`, `aud` and `exp` (at most 60 seconds), which a direct caller cannot forge.
+- **CSRF.** The session cookie is sent on navigations and form posts. Baffao refuses cross-site and same-site
+  state-changing requests (`Sec-Fetch-Site`, `Origin`), but the application should keep its own CSRF tokens on forms,
+  especially for browsers that send neither header.
+- **Client hijacking** (§7.1.1) remains: malicious JavaScript in the application's origin acts as the user.
+
 ## Attacker capabilities and defenses
 
 | Threat | Defense in Baffao | Deployer responsibility |

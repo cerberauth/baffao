@@ -44,6 +44,7 @@ chacha20poly1305 = "0.10"
 subtle = "2.6"
 getrandom = "0.3"
 base64 = "0.23"
+ed25519-dalek = { version = "3", default-features = false }
 
 # Async & utilities
 async-trait = "0.1"
