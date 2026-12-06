@@ -5,29 +5,44 @@ on:
     branches:
       - main
   pull_request:
+  workflow_call:
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+permissions:
+  contents: read
 
 env:
   CARGO_TERM_COLOR: always
 
 jobs:
-  lint:
-    name: fmt & clippy
+  rust:
+    name: Rust
+    uses: cerberauth/ci/.github/workflows/rust-ci.yml@main
+    with:
+      run-tests: false
+    permissions:
+      contents: read
+      checks: write
+      issues: write
+
+  docker-lint:
+    name: hadolint
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions-rust-lang/setup-rust-toolchain@v1
+      - uses: actions/checkout@v7
+      - uses: cerberauth/ci/actions/docker-lint@main
         with:
-          components: rustfmt, clippy
-      - name: rustfmt
-        run: cargo fmt --all -- --check
-      - name: clippy (all features)
-        run: cargo clippy --workspace --all-features --all-targets -- -D warnings
-      - name: clippy (no default features)
-        run: cargo clippy --workspace --no-default-features --all-targets -- -D warnings
+          # unpinned apt packages (cmake) and the distroless `nonroot` user are intentional
+          ignore: DL3008,DL3066
 
   test:
     name: tests
     runs-on: ubuntu-latest
+    timeout-minutes: 30
     services:
       redis:
         image: redis:7-alpine
@@ -36,8 +51,8 @@ jobs:
         options: >-
           --health-cmd "redis-cli ping" --health-interval 5s --health-timeout 3s --health-retries 10
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions-rust-lang/setup-rust-toolchain@v1
+      - uses: actions/checkout@v7
+      - uses: actions-rust-lang/setup-rust-toolchain@v2
       - run: cargo test --workspace --all-features
         env:
           BAFFAO_TEST_REDIS_URL: redis://127.0.0.1:6379
@@ -45,9 +60,10 @@ jobs:
   hydra:
     name: Ory Hydra interop
     runs-on: ubuntu-latest
+    timeout-minutes: 30
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions-rust-lang/setup-rust-toolchain@v1
+      - uses: actions/checkout@v7
+      - uses: actions-rust-lang/setup-rust-toolchain@v2
       - name: Start Hydra
         run: docker compose -f examples/hydra-example/docker-compose.yml up -d --wait
       - run: cargo test -p baffao-backend --test hydra_interop -- --nocapture
@@ -61,23 +77,12 @@ jobs:
   wasm:
     name: baffao-core on wasm32
     runs-on: ubuntu-latest
+    timeout-minutes: 30
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions-rust-lang/setup-rust-toolchain@v1
+      - uses: actions/checkout@v7
+      - uses: actions-rust-lang/setup-rust-toolchain@v2
         with:
           target: wasm32-unknown-unknown
       - run: cargo check --manifest-path ci/wasm-check/Cargo.toml --target wasm32-unknown-unknown
         env:
           RUSTFLAGS: --cfg getrandom_backend="wasm_js"
-
-  supply-chain:
-    name: cargo deny & audit
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-      - uses: EmbarkStudios/cargo-deny-action@v2
-        with:
-          command: check
-      - uses: rustsec/audit-check@v2
-        with:
-          token: ${{ secrets.GITHUB_TOKEN }}
