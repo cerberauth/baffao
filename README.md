@@ -106,8 +106,10 @@ let app: axum::Router = backend.router();
 ## Security documentation
 
 - [Threat model and deployment guidance](docs/threat-model.md)
+- [RFC 10017 conformance checklist](docs/rfc10017-conformance.md)
 - [Authorization server configuration checklist](docs/authorization-server-checklist.md)
 - [Security policy and vulnerability reporting](SECURITY.md)
+- [Comparison with other session, BFF and proxy approaches](docs/comparison.md)
 
 ## Baffao Enterprise
 
