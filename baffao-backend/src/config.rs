@@ -1127,6 +1127,18 @@ mod tests {
     }
 
     #[test]
+    fn static_files_have_a_strict_csp_by_default() {
+        let mut v = base();
+        v["static_files"] = serde_json::json!({"path": "dist"});
+        let c = parse(v.clone());
+        let csp = c.static_files.as_ref().unwrap().content_security_policy.as_deref().unwrap();
+        assert!(csp.contains("script-src 'self'") && csp.contains("frame-ancestors 'none'"));
+        assert!(c.validate().unwrap().is_empty());
+        v["static_files"]["content_security_policy"] = serde_json::Value::Null;
+        assert_eq!(parse(v).validate().unwrap().len(), 1, "disabling the CSP is reported");
+    }
+
+    #[test]
     fn client_secret_is_not_a_config_field() {
         let mut v = base();
         v["oauth"]["client_secret"] = "s".into();

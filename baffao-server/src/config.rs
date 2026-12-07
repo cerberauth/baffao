@@ -292,6 +292,99 @@ mod tests {
         c.backend.validate().unwrap();
     }
 
+    /// Whether `key` (dotted path, e.g. `session.same_site`) is a configuration key: the
+    /// value is replaced by one no field accepts, so an existing key fails with a type
+    /// error, and an unknown one is either reported as unknown or ignored.
+    fn config_key_exists(key: &str) -> bool {
+        let mut v = sample();
+        let (parents, last) = match key.rsplit_once('.') {
+            Some((p, l)) => (p.split('.').collect::<Vec<_>>(), l),
+            None => (Vec::new(), key),
+        };
+        let mut cur = &mut v;
+        for p in parents {
+            if !cur.get(p).is_some_and(serde_json::Value::is_object) {
+                cur[p] = serde_json::json!({});
+            }
+            cur = cur.get_mut(p).unwrap();
+        }
+        cur[last] = serde_json::json!([[[null]]]);
+        match ServerConfig::from_value(v) {
+            Ok(_) => false,
+            Err(e) => !e.0.contains(&format!("unknown field `{last}`")),
+        }
+    }
+
+    #[test]
+    fn config_key_probe() {
+        for key in ["mode", "session.same_site", "proxy.routes", "static_files.content_security_policy", "storage.type"]
+        {
+            assert!(config_key_exists(key), "{key}");
+        }
+        for key in ["nope", "session.nope", "oauth.client_secret_typo", "telemetry.metrics.nope"] {
+            assert!(!config_key_exists(key), "{key}");
+        }
+    }
+
+    /// Keeps `docs/rfc10017-conformance.md` honest: every referenced configuration key and
+    /// test exists, and every implemented or configurable row references a test.
+    #[test]
+    fn conformance_document_references_exist() {
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
+        let doc = std::fs::read_to_string(root.join("docs/rfc10017-conformance.md")).unwrap();
+        let code = |cell: &str| -> Vec<String> { cell.split('`').skip(1).step_by(2).map(str::to_owned).collect() };
+        let mut columns: Option<Vec<String>> = None;
+        let mut rows = 0;
+        let mut errors = Vec::new();
+        for line in doc.lines() {
+            let Some(inner) = line.trim().strip_prefix('|').and_then(|l| l.strip_suffix('|')) else {
+                columns = None;
+                continue;
+            };
+            let cells: Vec<&str> = inner.split('|').map(str::trim).collect();
+            if cells.iter().all(|c| c.chars().all(|ch| ch == '-' || ch == ':')) {
+                continue;
+            }
+            let Some(cols) = &columns else {
+                columns = Some(cells.iter().map(|c| c.to_string()).collect());
+                continue;
+            };
+            let get = |name: &str| cols.iter().position(|c| c == name).map(|i| cells.get(i).copied().unwrap_or(""));
+            let (Some(id), Some(status), Some(config), Some(tests)) =
+                (get("ID"), get("Status"), get("Config"), get("Test"))
+            else {
+                continue;
+            };
+            rows += 1;
+            if !["Implemented", "Configurable", "Deployer responsibility", "Not implemented"].contains(&status) {
+                errors.push(format!("{id}: unknown status {status:?}"));
+            }
+            for key in code(config) {
+                let is_env = key.chars().all(|c| c.is_ascii_uppercase() || c.is_ascii_digit() || c == '_');
+                if !is_env && !config_key_exists(&key) {
+                    errors.push(format!("{id}: configuration key `{key}` does not exist"));
+                }
+            }
+            let refs = code(tests);
+            if refs.is_empty() && matches!(status, "Implemented" | "Configurable") {
+                errors.push(format!("{id}: {status} rows must reference a test"));
+            }
+            for r in refs {
+                let Some((file, name)) = r.split_once("::") else {
+                    errors.push(format!("{id}: test reference `{r}` must be `file::function`"));
+                    continue;
+                };
+                match std::fs::read_to_string(root.join(file)) {
+                    Ok(src) if src.contains(&format!("fn {name}(")) => {}
+                    Ok(_) => errors.push(format!("{id}: no test `{name}` in {file}")),
+                    Err(_) => errors.push(format!("{id}: no file {file}")),
+                }
+            }
+        }
+        assert!(rows > 20, "conformance tables not found ({rows} rows)");
+        assert!(errors.is_empty(), "docs/rfc10017-conformance.md is out of date:\n{}", errors.join("\n"));
+    }
+
     #[test]
     fn client_secret_in_file_is_rejected() {
         let mut v = sample();

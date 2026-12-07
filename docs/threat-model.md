@@ -2,6 +2,7 @@
 
 This document maps the threats of [RFC 10017](https://www.rfc-editor.org/rfc/rfc10017.html) (§6.1.4 for the BFF,
 §6.2.4 for the Token-Mediating Backend) to Baffao's defenses and to what remains the deployer's responsibility.
+The requirement-by-requirement conformance statement is in [rfc10017-conformance.md](rfc10017-conformance.md).
 
 ## Choose the BFF pattern
 
