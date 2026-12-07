@@ -103,6 +103,17 @@ let app: axum::Router = backend.router();
 - **baffao-backend**: axum implementation of both patterns.
 - **baffao-server**: configuration loading, storage selection (and `migrate` for PostgreSQL), telemetry, binary.
 
+## Telemetry
+
+The `baffao-server` binaries published by CerberAuth (the Docker image) collect anonymous usage data to help improve the tool. Nothing from your traffic or configuration is ever collected: no paths, user or session identifiers, tokens, hostnames, issuers, client IDs or request content.
+
+- **Every command**: which command ran, the names (never the values) of the flags used, how it exited and how long it took, the version, OS and architecture, basic resource usage, how often a command was mistyped (never what you typed) and whether it crashed (never the crash message). Interactive runs also include a random install and session identifier; runs in CI are fully anonymous.
+- **`serve`, at start**: the pattern (`bff`, `tmb`, `session`), the storage backend, the session mode, how long the server took to start, and which optional features are enabled (static files, CORS, back-channel logout, identity JWT, Prometheus metrics, OTLP export, custom base path, dev mode). If it fails to start, a fixed reason (`config`, `secrets`, `storage`, `schema`, `listen`, …), never the error message.
+- **`serve`, while running**: requests counted by endpoint (`login`, `callback`, `check`, `logout`, `token`, `proxy`, …; anything else is `other`), HTTP method and status class, with their duration; failures by exact status code; and security events by kind (`login_succeeded`, `rate_limited`, …).
+- **`serve`, at shutdown**: how long it ran and how many requests it served in total.
+
+Builds from source and the `baffao-*` crates send nothing, as does `healthcheck`. You can opt out by passing the `--sqa-opt-out` flag, or by setting `DO_NOT_TRACK=1` (or `ARGVIO_DISABLED=1`).
+
 ## Security documentation
 
 - [Threat model and deployment guidance](docs/threat-model.md)

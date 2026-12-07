@@ -36,6 +36,8 @@ jobs:
     secrets:
       dockerhub-username: ${{ secrets.DOCKERHUB_USERNAME }}
       dockerhub-token: ${{ secrets.DOCKERHUB_TOKEN }}
+      build-secrets: |
+        ARGVIO_API_KEY=${{ secrets.ARGVIO_API_KEY }}
 
   crates:
     name: Crates

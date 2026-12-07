@@ -54,6 +54,10 @@ thiserror = "2"
 tracing = "0.1"
 ipnet = { version = "2", features = ["serde"] }
 
+# Usage analytics
+argvio = "0.1"
+argvio-clap = "0.1"
+
 # Storage
 redis = { version = "1", default-features = false, features = ["tokio-comp", "connection-manager", "script"] }
 
