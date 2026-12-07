@@ -1,0 +1,8 @@
+# Seeds for failure cases proptest has generated in the past. It is
+# automatically read and these particular cases re-run before any
+# novel cases are generated.
+#
+# It is recommended to check this file in to source control so that
+# everyone who runs the test benefits from these saved cases.
+cc 6cd8e7b8ffbeec07340aabce4adc735d97b4165f3bba7611ddb5fe7ab7d94ebb # shrinks to path = "/orders/admin", query = None
+cc 38cfab9c1b6bfe193f7253bcb0a34058d9d1bca181c393386fb713a7d61ae071 # shrinks to path = "/orders/?", query = None

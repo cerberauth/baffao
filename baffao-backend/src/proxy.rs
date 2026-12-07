@@ -15,15 +15,39 @@ use futures_util::StreamExt;
 use url::Url;
 
 use crate::client_ip::ClientIp;
-use crate::config::ForwardedPolicy;
+use crate::config::{ForwardedPolicy, NEVER_FORWARDED_REQUEST_HEADERS, NEVER_RETURNED_RESPONSE_HEADERS};
 use crate::error::{append_cookies, ApiError, ApiResult};
 use crate::handlers::current_session;
 use crate::middleware::LoadedSession;
 use crate::state::Backend;
 use crate::tokens::TokenRequest;
 
-fn allowed(list: &[String], name: &HeaderName) -> bool {
-    list.iter().any(|h| h.eq_ignore_ascii_case(name.as_str()))
+fn allowed(list: &[String], denied: &[&str], name: &HeaderName) -> bool {
+    !denied.contains(&name.as_str()) && list.iter().any(|h| h.eq_ignore_ascii_case(name.as_str()))
+}
+
+/// Request headers forwarded upstream: the configured allow-list minus
+/// [`NEVER_FORWARDED_REQUEST_HEADERS`].
+pub(crate) fn forwardable_request_headers(allow: &[String], incoming: &HeaderMap) -> HeaderMap {
+    let mut headers = HeaderMap::new();
+    for (name, value) in incoming {
+        if allowed(allow, NEVER_FORWARDED_REQUEST_HEADERS, name) {
+            headers.append(name.clone(), value.clone());
+        }
+    }
+    headers
+}
+
+/// Response headers returned to the browser: the configured allow-list minus
+/// [`NEVER_RETURNED_RESPONSE_HEADERS`].
+pub(crate) fn returnable_response_headers(allow: &[String], upstream: &HeaderMap) -> HeaderMap {
+    let mut headers = HeaderMap::new();
+    for (name, value) in upstream {
+        if allowed(allow, NEVER_RETURNED_RESPONSE_HEADERS, name) {
+            headers.append(name.clone(), value.clone());
+        }
+    }
+    headers
 }
 
 fn is_invalid_token(resp: &reqwest::Response) -> bool {
@@ -110,12 +134,7 @@ async fn send(
     ip: ClientIp,
 ) -> Result<reqwest::Response, Error> {
     let cfg = &b.config().proxy;
-    let mut headers = HeaderMap::new();
-    for (name, value) in incoming {
-        if allowed(&cfg.forward_request_headers, name) {
-            headers.append(name.clone(), value.clone());
-        }
-    }
+    let mut headers = forwardable_request_headers(&cfg.forward_request_headers, incoming);
     if let Some(ip) = ip.0 {
         match cfg.forwarded {
             ForwardedPolicy::None => {}
@@ -152,12 +171,7 @@ fn build_response(b: &Backend, upstream: reqwest::Response) -> ApiResult<Respons
         return Err(Error::Upstream("response too large".into()).into());
     }
     let status = upstream.status();
-    let mut headers = HeaderMap::new();
-    for (name, value) in upstream.headers() {
-        if allowed(&cfg.forward_response_headers, name) {
-            headers.append(name.clone(), value.clone());
-        }
-    }
+    let mut headers = returnable_response_headers(&cfg.forward_response_headers, upstream.headers());
     if let Some(len) = upstream.content_length() {
         headers.insert(header::CONTENT_LENGTH, HeaderValue::from(len));
     }
@@ -175,4 +189,69 @@ fn build_response(b: &Backend, upstream: reqwest::Response) -> ApiResult<Respons
     let mut response = (status, Body::from_stream(stream)).into_response();
     *response.headers_mut() = headers;
     Ok(response)
+}
+
+#[cfg(test)]
+mod tests {
+    use proptest::prelude::*;
+
+    use super::*;
+
+    const NAMES: &[&str] = &[
+        "cookie",
+        "Cookie",
+        "COOKIE",
+        "authorization",
+        "Authorization",
+        "proxy-authorization",
+        "x-forwarded-for",
+        "forwarded",
+        "host",
+        "transfer-encoding",
+        "set-cookie",
+        "accept",
+        "content-type",
+        "x-request-id",
+        "x-custom",
+    ];
+
+    fn header_map(pairs: &[(usize, String)]) -> HeaderMap {
+        let mut h = HeaderMap::new();
+        for (i, v) in pairs {
+            if let Ok(v) = HeaderValue::from_str(v) {
+                h.append(HeaderName::from_bytes(NAMES[*i].as_bytes()).unwrap(), v);
+            }
+        }
+        h
+    }
+
+    proptest! {
+        /// Threat model invariant: browser credentials (`Cookie`, `Authorization`) and
+        /// forwarding headers never reach an upstream, whatever the configuration.
+        #[test]
+        fn credentials_are_never_forwarded(
+            allow in prop::collection::vec(prop::sample::select(NAMES), 0..8),
+            incoming in prop::collection::vec((0..NAMES.len(), "[ -~]{0,16}"), 0..16),
+        ) {
+            let allow: Vec<String> = allow.into_iter().map(String::from).collect();
+            let out = forwardable_request_headers(&allow, &header_map(&incoming));
+            for name in out.keys() {
+                prop_assert!(!NEVER_FORWARDED_REQUEST_HEADERS.contains(&name.as_str()), "{name} forwarded");
+                prop_assert!(allow.iter().any(|a| a.eq_ignore_ascii_case(name.as_str())));
+            }
+        }
+
+        /// Upstream `Set-Cookie` never reaches the browser.
+        #[test]
+        fn upstream_cookies_are_never_returned(
+            allow in prop::collection::vec(prop::sample::select(NAMES), 0..8),
+            upstream in prop::collection::vec((0..NAMES.len(), "[ -~]{0,16}"), 0..16),
+        ) {
+            let allow: Vec<String> = allow.into_iter().map(String::from).collect();
+            let out = returnable_response_headers(&allow, &header_map(&upstream));
+            for name in out.keys() {
+                prop_assert!(!NEVER_RETURNED_RESPONSE_HEADERS.contains(&name.as_str()), "{name} returned");
+            }
+        }
+    }
 }

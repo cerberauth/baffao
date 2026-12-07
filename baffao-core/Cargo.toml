@@ -46,3 +46,4 @@ redis = { workspace = true, optional = true }
 tokio = { workspace = true }
 axum = { workspace = true }
 jsonwebtoken = { workspace = true, features = ["use_pem"] }
+proptest = { workspace = true }

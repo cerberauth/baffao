@@ -172,14 +172,14 @@ impl RouteTable {
     }
 }
 
-/// Validates a request path: must start with `/`; rejects backslashes, control
+/// Validates a request path: must start with `/`; rejects backslashes, `?`, `#`, control
 /// characters, empty segments, dot segments (also with `;` parameters), and
 /// percent-encoded `.`, `/`, `\`, `%` and NUL.
 pub fn validate_path(path: &str) -> Result<()> {
     if !path.starts_with('/') {
         return Err(Error::InvalidPath("must start with '/'"));
     }
-    if path.bytes().any(|b| b == b'\\' || b.is_ascii_control() || b == b' ' || b >= 0x80) {
+    if path.bytes().any(|b| matches!(b, b'\\' | b' ' | b'?' | b'#') || b.is_ascii_control() || b >= 0x80) {
         return Err(Error::InvalidPath("forbidden character"));
     }
     let lower = path.to_ascii_lowercase();
@@ -296,5 +296,53 @@ mod tests {
         assert!(RouteTable::new(&[cfg("https://x.example", vec!["CONNECT"])], false).is_err());
         let dup = cfg("https://x.example", vec!["GET"]);
         assert!(RouteTable::new(&[dup.clone(), dup], false).is_err());
+    }
+
+    mod properties {
+        use proptest::prelude::*;
+
+        use super::*;
+
+        /// Path segments biased towards traversal attempts.
+        fn segment() -> impl Strategy<Value = String> {
+            prop::collection::vec(
+                prop::sample::select(vec![
+                    ".", "..", "%2e", "%2E", "%2f", "%2F", "%5c", "%25", "%00", "\\", ";", "a", "b", "admin", "~",
+                    "%41", "?", "#", " ", "\u{e9}", "",
+                ]),
+                0..4,
+            )
+            .prop_map(|parts| parts.concat())
+        }
+
+        fn path() -> impl Strategy<Value = String> {
+            (
+                prop::sample::select(vec!["/orders", "/orders/admin", "/other", ""]),
+                prop::collection::vec(segment(), 0..6),
+            )
+                .prop_map(|(prefix, segs)| format!("{prefix}/{}", segs.join("/")))
+        }
+
+        proptest! {
+            /// Threat model invariant: a resolved URL always stays under the route's
+            /// upstream origin and base path, and never contains dot segments.
+            #[test]
+            fn resolved_url_stays_under_upstream(path in path(), query in prop::option::of("[ -~]{0,12}")) {
+                let t = table();
+                if let Ok(r) = t.resolve(&Method::GET, &path, query.as_deref()) {
+                    let base = r.route.upstream.path().trim_end_matches('/');
+                    prop_assert_eq!(r.url.origin(), r.route.upstream.origin());
+                    let under = r.url.path() == base || r.url.path().starts_with(&format!("{base}/"));
+                    prop_assert!(under, "{} escapes {}", r.url, base);
+                    prop_assert!(!r.url.path().split('/').any(|s| s == "." || s == ".."));
+                    let lower = r.url.path().to_ascii_lowercase();
+                    prop_assert!(!lower.contains("%2e") && !lower.contains("%2f") && !lower.contains("%5c"));
+                    // What was matched is what is sent: URL parsing did not rewrite the path.
+                    let rest = if r.route.prefix == "/" { path.as_str() } else { &path[r.route.prefix.len()..] };
+                    let expected = format!("{base}{rest}");
+                    prop_assert_eq!(r.url.path(), if expected.is_empty() { "/" } else { expected.as_str() });
+                }
+            }
+        }
     }
 }

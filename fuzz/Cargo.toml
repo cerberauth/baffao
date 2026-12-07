@@ -1,0 +1,65 @@
+[package]
+name = "baffao-fuzz"
+version = "0.0.0"
+publish = false
+edition = "2021"
+
+[package.metadata]
+cargo-fuzz = true
+
+[dependencies]
+libfuzzer-sys = "0.4"
+baffao-core = { path = "../baffao-core", default-features = false }
+baffao-backend = { path = "../baffao-backend" }
+async-trait = "0.1"
+http = "1"
+ipnet = "2"
+serde_json = "1"
+time = "0.3"
+url = "2.5"
+
+# Not part of the main workspace: built with `cargo fuzz` (nightly).
+[workspace]
+members = ["."]
+
+[[bin]]
+name = "proxy_path"
+path = "fuzz_targets/proxy_path.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "return_to"
+path = "fuzz_targets/return_to.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "id_token"
+path = "fuzz_targets/id_token.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "cookie_session"
+path = "fuzz_targets/cookie_session.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "forwarded_for"
+path = "fuzz_targets/forwarded_for.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "authorization_response"
+path = "fuzz_targets/authorization_response.rs"
+test = false
+doc = false
+bench = false
