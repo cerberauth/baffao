@@ -1,5 +1,6 @@
 //! Shared backend state and the public API used by handlers and extensions.
 
+use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -154,6 +155,20 @@ impl Backend {
         ip: ClientIp,
         request_headers: &HeaderMap,
     ) -> Result<(Session, Vec<Cookie<'static>>)> {
+        self.establish_session_inner(tokens, check, method, ip, request_headers, None).await
+    }
+
+    /// [`Backend::establish_session`], also checking the ID Token against the per-login
+    /// parameters recorded in the login transaction (`max_age`, `acr_values`).
+    pub(crate) async fn establish_session_inner(
+        &self,
+        tokens: TokenResponse,
+        check: IdTokenCheck<'_>,
+        method: &str,
+        ip: ClientIp,
+        request_headers: &HeaderMap,
+        login_params: Option<&BTreeMap<String, String>>,
+    ) -> Result<(Session, Vec<Cookie<'static>>)> {
         let cfg = &self.inner.config;
         let mut claims = Map::new();
         let mut subject = None;
@@ -167,6 +182,14 @@ impl Backend {
                 .ok_or_else(|| Error::InvalidIdToken("ID Token missing from token response".into()))?;
             let check = IdTokenCheck { access_token: Some(tokens.access_token.secret()), ..check };
             let validated = validator.validate(raw.expose_secret(), check).await?;
+            if let Some(requested) = login_params {
+                cfg.oauth.allowed_login_params.verify_id_token(
+                    requested,
+                    &validated.claims,
+                    OffsetDateTime::now_utc().unix_timestamp(),
+                    cfg.oauth.clock_leeway_secs,
+                )?;
+            }
             subject = Some(validated.sub.clone());
             sid = validated.sid.clone();
             claims = validated.claims;

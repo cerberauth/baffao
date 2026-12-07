@@ -43,7 +43,9 @@ the variable or `<VARIABLE>_FILE` (path to a file containing it), not both.
 | `scopes` | `["openid"]` | Requested scopes. Keep them minimal. |
 | `resources` | `[]` | RFC 8707 resource indicators in the authorization request. Proxy route resources are added automatically. |
 | `default_resource` | `null` | Resource for the access token obtained at login. |
-| `extra_authorization_params` | `{}` | Extra authorization request parameters (e.g. `prompt`). |
+| `extra_authorization_params` | `{}` | Extra authorization request parameters sent on every login. Protocol parameters (`state`, `redirect_uri`, …) are refused. |
+| `allowed_login_params` | `{}` | Per-login parameters accepted from the query string of `/auth/login`. See below. |
+| `claims` | `null` | OIDC `claims` request parameter (JSON object with `userinfo` and/or `id_token` members), sent on every login. Requires `openid`. |
 | `discovery` | `true` | Use RFC 8414 / OIDC discovery. |
 | `endpoints` | `{}` | Overrides: `authorization_endpoint`, `token_endpoint`, `jwks_uri`, `userinfo_endpoint`, `revocation_endpoint`, `end_session_endpoint`. |
 | `id_token_signing_algs` | all asymmetric | Allowed ID Token algorithms, intersected with the AS metadata. `HS*` is refused. |
@@ -62,6 +64,34 @@ the variable or `<VARIABLE>_FILE` (path to a file containing it), not both.
 | `backchannel_logout` | `false` | Enable `POST <base_path>/auth/backchannel-logout`. |
 | `revoke_on_logout` | `true` | Revoke tokens at the AS (RFC 7009) on logout. |
 | `timeout_secs` | `10` | Timeout of calls to the AS. |
+
+### Per-login parameters
+
+`GET <base_path>/auth/login` accepts `prompt`, `max_age`, `login_hint`, `acr_values` and `ui_locales` in its query
+string, only when listed in `oauth.allowed_login_params`. A parameter that is not listed, repeated or invalid makes
+the login fail with `400 invalid_request`. Accepted values are stored in the login transaction and sent in the
+authorization request.
+
+| Key | Description |
+|---|---|
+| `prompt.values` | Allowed `prompt` values among `none`, `login`, `consent`, `select_account`, `create`. `none` cannot be combined. |
+| `max_age.max` | Largest accepted `max_age`, in seconds. |
+| `max_age.enforce` | Reject the callback when the ID Token has no `auth_time` or one older than the requested `max_age` (plus `clock_leeway_secs`). Requires `openid`. |
+| `acr_values.values` | Allowed authentication context class references. |
+| `acr_values.enforce` | Reject the callback when the ID Token `acr` is not one of the requested values. Requires `openid`. |
+| `login_hint.max_length` | Maximum length (default 256, at most 2048). |
+| `ui_locales.max_length` | Maximum length (default 64). Each tag may only contain letters, digits and `-`. |
+
+```json
+"allowed_login_params": {
+  "prompt": { "values": ["login", "select_account"] },
+  "max_age": { "max": 3600, "enforce": true },
+  "acr_values": { "values": ["urn:example:mfa"], "enforce": true },
+  "login_hint": {}
+}
+```
+
+A parameter cannot be both static (`extra_authorization_params`) and per-login.
 
 ## `session`
 

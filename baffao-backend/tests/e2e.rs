@@ -235,6 +235,78 @@ async fn return_to_validation() {
 }
 
 #[tokio::test]
+async fn per_login_authorization_params() {
+    let (mock, _rs, mut config) = setup().await;
+    config["oauth"]["allowed_login_params"] = json!({
+        "prompt": {"values": ["login", "select_account"]},
+        "max_age": {"max": 3600, "enforce": true},
+        "acr_values": {"values": ["mfa"], "enforce": true}
+    });
+    config["oauth"]["claims"] = json!({"id_token": {"acr": {"essential": true}}});
+    let backend = build(config).await;
+    let now = || time::OffsetDateTime::now_utc().unix_timestamp();
+
+    // Allow-listed parameters reach the authorization request.
+    let mut c = Client::new(&backend);
+    let r = c.send(Method::GET, "/baffao/auth/login?prompt=login&max_age=300&acr_values=mfa", &[], None).await;
+    assert_eq!(r.status, StatusCode::FOUND, "{}", r.text);
+    let url = r.headers["location"].to_str().unwrap().to_owned();
+    let query = mock.approve(&url);
+    let sent = mock.with(|s| s.last_authorization.clone());
+    assert_eq!(sent["prompt"], "login");
+    assert_eq!(sent["max_age"], "300");
+    assert_eq!(sent["acr_values"], "mfa");
+    assert_eq!(
+        serde_json::from_str::<Value>(&sent["claims"]).unwrap(),
+        json!({"id_token": {"acr": {"essential": true}}})
+    );
+    mock.with(|s| {
+        s.auth_time = Some(now() - 10);
+        s.acr = Some("mfa".into());
+    });
+    let r = c.callback(&query).await;
+    assert_eq!(r.status, StatusCode::SEE_OTHER, "{}", r.text);
+
+    // A stale auth_time is rejected.
+    mock.with(|s| s.auth_time = Some(now() - 3600));
+    let mut c = Client::new(&backend);
+    let r = c.send(Method::GET, "/baffao/auth/login?prompt=login&max_age=300", &[], None).await;
+    let r = c.callback(&mock.approve(r.headers["location"].to_str().unwrap())).await;
+    assert_eq!(r.status, StatusCode::BAD_GATEWAY);
+    assert!(c.jar.session().is_none());
+
+    // So is a missing auth_time, and an acr other than the requested one.
+    mock.with(|s| s.auth_time = None);
+    let mut c = Client::new(&backend);
+    let r = c.send(Method::GET, "/baffao/auth/login?max_age=300", &[], None).await;
+    assert_eq!(
+        c.callback(&mock.approve(r.headers["location"].to_str().unwrap())).await.status,
+        StatusCode::BAD_GATEWAY
+    );
+    mock.with(|s| s.acr = Some("pwd".into()));
+    let mut c = Client::new(&backend);
+    let r = c.send(Method::GET, "/baffao/auth/login?acr_values=mfa", &[], None).await;
+    assert_eq!(
+        c.callback(&mock.approve(r.headers["location"].to_str().unwrap())).await.status,
+        StatusCode::BAD_GATEWAY
+    );
+
+    // Parameters that are not allowed, or invalid values, are refused.
+    let mut c = Client::new(&backend);
+    for q in ["prompt=consent", "max_age=99999", "login_hint=alice", "prompt=login&prompt=login", "acr_values=gold"] {
+        let r = c.send(Method::GET, &format!("/baffao/auth/login?{q}"), &[], None).await;
+        assert_eq!(r.status, StatusCode::BAD_REQUEST, "{q}");
+        assert!(!c.jar.0.contains_key("__Host-Http-baffao-tx"), "no transaction for {q}");
+    }
+    // Parameters on the callback are never trusted.
+    mock.with(|s| s.auth_time = Some(now() - 3600));
+    let mut c = Client::new(&backend);
+    let r = c.send(Method::GET, "/baffao/auth/login?max_age=300", &[], None).await;
+    let query = mock.approve(r.headers["location"].to_str().unwrap());
+    assert_eq!(c.callback(&format!("{query}&max_age=99999")).await.status, StatusCode::BAD_GATEWAY);
+}
+
+#[tokio::test]
 async fn session_rotation_on_login() {
     let (mock, _rs, config) = setup().await;
     let backend = build(config).await;

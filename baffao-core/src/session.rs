@@ -64,6 +64,10 @@ pub struct LoginTransaction {
     /// Creation time.
     #[serde(with = "time::serde::rfc3339")]
     pub created_at: OffsetDateTime,
+    /// Per-login authorization request parameters (`prompt`, `max_age`, …) that were sent,
+    /// checked against the ID Token on the callback.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub authorization_params: BTreeMap<String, String>,
     /// Extension data (e.g. other login methods).
     #[serde(default, skip_serializing_if = "Map::is_empty")]
     pub extensions: Map<String, Value>,
@@ -667,6 +671,7 @@ mod tests {
             resource: None,
             redirect_uri: "https://app/cb".into(),
             created_at: OffsetDateTime::now_utc(),
+            authorization_params: BTreeMap::new(),
             extensions: Map::new(),
         };
         let cookie = store.save(&tx).await.unwrap();

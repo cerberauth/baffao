@@ -76,6 +76,11 @@ pub struct MockState {
     pub refresh_delay_ms: u64,
     pub userinfo: Value,
     pub token_auth_seen: Vec<String>,
+    /// Query of the last authorization request.
+    pub last_authorization: HashMap<String, String>,
+    /// `auth_time` / `acr` claims added to ID Tokens.
+    pub auth_time: Option<i64>,
+    pub acr: Option<String>,
 }
 
 #[derive(Clone)]
@@ -110,6 +115,9 @@ impl MockAs {
             refresh_delay_ms: 0,
             userinfo: json!({"sub": "user-123", "name": "Test User", "email": "user@example.com"}),
             token_auth_seen: Vec::new(),
+            last_authorization: HashMap::new(),
+            auth_time: None,
+            acr: None,
         }));
         let app = Router::new()
             .route("/.well-known/openid-configuration", get(discovery))
@@ -139,6 +147,7 @@ impl MockAs {
         assert_eq!(q["client_id"], CLIENT_ID);
         assert_eq!(q["code_challenge_method"], "S256");
         let mut s = self.state.lock().unwrap();
+        s.last_authorization = q.clone();
         s.counter += 1;
         let code = format!("code-{}", s.counter);
         s.codes.insert(
@@ -260,6 +269,12 @@ fn issue(
         });
         if let Some(n) = s.nonce_override.clone().or(nonce) {
             claims["nonce"] = n.into();
+        }
+        if let Some(t) = s.auth_time {
+            claims["auth_time"] = t.into();
+        }
+        if let Some(acr) = &s.acr {
+            claims["acr"] = acr.clone().into();
         }
         body["id_token"] = sign(claims, &signing_key(), Some(KID)).into();
     }
