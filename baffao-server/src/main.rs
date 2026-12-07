@@ -23,8 +23,9 @@ fn main() -> ExitCode {
     runtime.block_on(async move {
         match cli.command.unwrap_or(Command::Serve) {
             Command::Healthcheck { url } => healthcheck(&url).await,
-            Command::CheckConfig => run(&cli.config, true).await,
-            Command::Serve => run(&cli.config, false).await,
+            Command::CheckConfig => run(&cli.config, Mode::Check).await,
+            Command::Serve => run(&cli.config, Mode::Serve).await,
+            Command::Migrate => run(&cli.config, Mode::Migrate).await,
         }
     })
 }
@@ -37,7 +38,14 @@ async fn healthcheck(url: &str) -> ExitCode {
     }
 }
 
-async fn run(path: &std::path::Path, check_only: bool) -> ExitCode {
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Mode {
+    Serve,
+    Check,
+    Migrate,
+}
+
+async fn run(path: &std::path::Path, mode: Mode) -> ExitCode {
     let config = match ServerConfig::load(path) {
         Ok(c) => c,
         Err(e) => {
@@ -46,7 +54,11 @@ async fn run(path: &std::path::Path, check_only: bool) -> ExitCode {
         }
     };
     let _telemetry = telemetry::init(&config.telemetry);
-    match start(config, check_only).await {
+    let result = match mode {
+        Mode::Migrate => migrate(&config).await,
+        _ => start(config, mode == Mode::Check).await,
+    };
+    match result {
         Ok(()) => ExitCode::SUCCESS,
         Err(e) => {
             tracing::error!("{e}");
@@ -55,14 +67,20 @@ async fn run(path: &std::path::Path, check_only: bool) -> ExitCode {
     }
 }
 
-async fn build_store(
-    config: &ServerConfig,
-    secrets: &Secrets,
-) -> Result<(Arc<dyn KvStore>, Option<Arc<MemoryStore>>), String> {
+/// Store that needs periodic expiry purges.
+enum Purgeable {
+    #[cfg_attr(not(feature = "redis"), allow(dead_code))]
+    None,
+    Memory(Arc<MemoryStore>),
+    #[cfg(feature = "postgres")]
+    Postgres(baffao_backend::baffao_core::store::PostgresStore),
+}
+
+async fn build_store(config: &ServerConfig, secrets: &Secrets) -> Result<(Arc<dyn KvStore>, Purgeable), String> {
     match config.storage.kind {
         StorageKind::Memory => {
             let store = Arc::new(MemoryStore::new(config.storage.memory_max_entries));
-            Ok((store.clone(), Some(store)))
+            Ok((store.clone(), Purgeable::Memory(store)))
         }
         #[cfg(feature = "redis")]
         StorageKind::Redis => {
@@ -80,14 +98,72 @@ async fn build_store(
                     .await
                     .map_err(|e| format!("cannot connect to Redis: {e}"))?;
             store.ping().await.map_err(|e| format!("Redis ping failed: {e}"))?;
-            Ok((Arc::new(store), None))
+            Ok((Arc::new(store), Purgeable::None))
         }
         #[cfg(not(feature = "redis"))]
         StorageKind::Redis => {
             let _ = secrets;
             Err("storage.type is redis but baffao-server was built without the `redis` feature".into())
         }
+        #[cfg(feature = "postgres")]
+        StorageKind::Postgres => {
+            let store = connect_postgres(config, secrets).await?;
+            let pending = store.pending_migrations().await.map_err(|e| e.to_string())?;
+            if !pending.is_empty() {
+                return Err(format!(
+                    "the PostgreSQL schema is not up to date (pending migrations {pending:?}): run `baffao-server migrate`"
+                ));
+            }
+            Ok((Arc::new(store.clone()), Purgeable::Postgres(store)))
+        }
+        #[cfg(not(feature = "postgres"))]
+        StorageKind::Postgres => {
+            let _ = secrets;
+            Err("storage.type is postgres but baffao-server was built without the `postgres` feature".into())
+        }
     }
+}
+
+#[cfg(feature = "postgres")]
+async fn connect_postgres(
+    config: &ServerConfig,
+    secrets: &Secrets,
+) -> Result<baffao_backend::baffao_core::store::PostgresStore, String> {
+    use baffao_backend::baffao_core::store::{PostgresOptions, PostgresStore};
+
+    let url = secrets
+        .postgres_url
+        .as_ref()
+        .map(|u| baffao_backend::baffao_core::secret::ExposeSecret::expose_secret(u).to_owned())
+        .or_else(|| config.storage.postgres_url.clone())
+        .ok_or("storage.type is postgres but no BAFFAO_POSTGRES_URL / storage.postgres_url is set")?;
+    let ca_certificates_pem = match &config.storage.postgres_ca_file {
+        Some(path) => Some(
+            std::fs::read(path).map_err(|e| format!("cannot read storage.postgres_ca_file {}: {e}", path.display()))?,
+        ),
+        None => None,
+    };
+    let options = PostgresOptions {
+        require_tls: !config.backend.dev_mode,
+        ca_certificates_pem,
+        max_connections: config.storage.postgres_max_connections,
+    };
+    PostgresStore::connect(&url, config.storage.key_prefix.clone(), options)
+        .await
+        .map_err(|e| format!("cannot connect to PostgreSQL: {e}"))
+}
+
+async fn migrate(config: &ServerConfig) -> Result<(), String> {
+    #[cfg(feature = "postgres")]
+    if config.storage.kind == StorageKind::Postgres {
+        let secrets = Secrets::from_env().map_err(|e| e.to_string())?;
+        let store = connect_postgres(config, &secrets).await?;
+        let applied = store.migrate().await.map_err(|e| format!("migration failed: {e}"))?;
+        tracing::info!(?applied, "PostgreSQL schema is up to date");
+        return Ok(());
+    }
+    tracing::info!(storage = ?config.storage.kind, "no migration needed for this storage type");
+    Ok(())
 }
 
 async fn start(config: ServerConfig, check_only: bool) -> Result<(), String> {
@@ -102,7 +178,7 @@ async fn start(config: ServerConfig, check_only: bool) -> Result<(), String> {
     if jwt && shared_state && secrets.identity_signer.is_none() && !config.backend.dev_mode {
         return Err("BAFFAO_IDENTITY_SIGNING_KEYS (or BAFFAO_IDENTITY_SIGNING_KEYS_FILE) is required for the identity JWT with shared storage".into());
     }
-    let (store, memory) = build_store(&config, &secrets).await?;
+    let (store, purgeable) = build_store(&config, &secrets).await?;
     let metrics = config.telemetry.metrics.enabled.then(|| Arc::new(Metrics::new()));
 
     let mut builder = BackendBuilder::new(config.backend.clone()).store(store);
@@ -126,21 +202,30 @@ async fn start(config: ServerConfig, check_only: bool) -> Result<(), String> {
     if check_only {
         return Ok(());
     }
-    serve(config, backend, memory, metrics).await
+    serve(config, backend, purgeable, metrics).await
 }
 
 async fn serve(
     config: ServerConfig,
     backend: Backend,
-    memory: Option<Arc<MemoryStore>>,
+    purgeable: Purgeable,
     metrics: Option<Arc<Metrics>>,
 ) -> Result<(), String> {
-    if let Some(store) = memory {
+    if !matches!(purgeable, Purgeable::None) {
         tokio::spawn(async move {
             let mut tick = tokio::time::interval(Duration::from_secs(60));
             loop {
                 tick.tick().await;
-                store.purge_expired();
+                match &purgeable {
+                    Purgeable::None => {}
+                    Purgeable::Memory(store) => store.purge_expired(),
+                    #[cfg(feature = "postgres")]
+                    Purgeable::Postgres(store) => {
+                        if let Err(e) = store.purge_expired().await {
+                            tracing::warn!(error = %e, "purge of expired PostgreSQL entries failed");
+                        }
+                    }
+                }
             }
         });
     }

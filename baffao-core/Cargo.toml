@@ -18,6 +18,8 @@ default = ["reqwest"]
 reqwest = ["dep:reqwest"]
 # Redis-backed `KvStore` (tokio only).
 redis = ["dep:redis"]
+# PostgreSQL-backed `KvStore` (tokio only).
+postgres = ["dep:tokio-postgres", "dep:deadpool-postgres", "dep:tokio-postgres-rustls", "dep:rustls", "dep:rustls-native-certs"]
 
 [dependencies]
 http = { workspace = true }
@@ -42,6 +44,11 @@ tracing = { workspace = true }
 
 reqwest = { workspace = true, optional = true }
 redis = { workspace = true, optional = true }
+tokio-postgres = { workspace = true, optional = true }
+deadpool-postgres = { workspace = true, optional = true }
+tokio-postgres-rustls = { workspace = true, optional = true }
+rustls = { workspace = true, optional = true }
+rustls-native-certs = { workspace = true, optional = true }
 
 [dev-dependencies]
 tokio = { workspace = true }

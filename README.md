@@ -20,7 +20,7 @@ It is distributed as a library (`baffao-core`, `baffao-backend`) and as a ready-
 | Authorization request | Authorization code + PKCE (S256 only), opaque 256-bit `state`, OIDC `nonce`, RFC 8707 `resource`. Secrets of the flow are kept in a server-side, encrypted, single-use **login transaction** referenced by a `__Host-Http-baffao-tx` cookie (`SameSite=Lax`, 10 min). |
 | Callback | Constant-time `state` check, RFC 9207 `iss` check (mix-up defense), AS error handling, code exchange, ID Token validation (JWKS, asymmetric algorithms only, `iss`/`aud`/`azp`/`exp`/`iat`/`nonce`/`at_hash`/`c_hash`), optional UserInfo. A new session ID is issued on every login. |
 | Authorization server | Configured by `issuer`; endpoints are discovered (RFC 8414 / OIDC Discovery) and validated (exact issuer, HTTPS, PKCE S256). |
-| Session | `__Host-Http-baffao-session` cookie (`Secure`, `HttpOnly`, `SameSite=Strict`, `Path=/`). Server-side storage (memory or Redis) encrypted with XChaCha20-Poly1305 and key rotation, or an encrypted client-side cookie mode. Session lifetime is capped by the refresh token lifetime and never extended. |
+| Session | `__Host-Http-baffao-session` cookie (`Secure`, `HttpOnly`, `SameSite=Strict`, `Path=/`). Server-side storage (memory, Redis or PostgreSQL) encrypted with XChaCha20-Poly1305 and key rotation, or an encrypted client-side cookie mode. Session lifetime is capped by the refresh token lifetime and never extended. |
 | Tokens | Exact-scope caching (a broader cached token is never reused), down-scoping via refresh, refresh slightly before expiry, single-flight refresh across instances, refresh token rotation, session invalidated on `invalid_grant`. |
 | CSRF | A static custom header (`X-Baffao-CSRF: 1`) is required on **every** request to the session, token, logout and proxy endpoints, plus strict CORS, `Sec-Fetch-Site` and `Origin` checks. A session-bound token mode is available as an alternative. |
 | Proxy (BFF) | Explicit routes (`prefix` → `upstream`, methods, scopes, resource); HTTPS upstreams; path traversal and encoded-separator rejection; no redirect following; header allow-lists (cookies are never forwarded); streamed, size-limited bodies; one refresh-and-retry on `401 invalid_token`. |
@@ -101,7 +101,7 @@ let app: axum::Router = backend.router();
 - **baffao-core**: platform-agnostic OAuth/OIDC client, metadata discovery, ID Token validation, sessions and
   login transactions, encryption, CSRF, proxy route validation, rate limiting, extension traits.
 - **baffao-backend**: axum implementation of both patterns.
-- **baffao-server**: configuration loading, storage selection, telemetry, binary.
+- **baffao-server**: configuration loading, storage selection (and `migrate` for PostgreSQL), telemetry, binary.
 
 ## Security documentation
 

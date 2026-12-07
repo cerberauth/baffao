@@ -49,7 +49,7 @@ What the upstream must trust and do:
 | Session fixation | Sessions are created only after a successful callback, with a fresh 256-bit identifier. Any previous session is deleted. | — |
 | Stolen session cookie | `__Host-Http-` prefix, `Secure`, `HttpOnly`, `SameSite=Strict`. Absolute lifetime capped by the refresh token. Back-channel logout. | HTTPS everywhere (HSTS). Short `session.max_lifetime_secs`. |
 | Stolen refresh token | Kept server-side and encrypted. Rotation is supported, and the session is invalidated on `invalid_grant`. | Enable refresh token rotation or sender-constraining at the AS. Set an absolute refresh token lifetime. |
-| Storage compromise | Session records and transactions are encrypted (XChaCha20-Poly1305, AAD = storage key). Storage keys are hashes of session IDs. | Protect `BAFFAO_ENCRYPTION_KEYS`. Use Redis with authentication and TLS (`rediss://`). |
+| Storage compromise | Session records and transactions are encrypted (XChaCha20-Poly1305, AAD = storage key). Storage keys are hashes of session IDs. | Protect `BAFFAO_ENCRYPTION_KEYS`. Use Redis or PostgreSQL with authentication and TLS (`rediss://`, `sslmode=require`). |
 | Login parameter injection | `/auth/login` only forwards `prompt`, `max_age`, `login_hint`, `acr_values` and `ui_locales` when allow-listed in `oauth.allowed_login_params`, with per-parameter value checks. Protocol parameters can never be set. The accepted values live in the server-side login transaction, and `max_age` / `acr_values` can be enforced against the ID Token on the callback. | Enforce `max_age` / `acr_values` when they are security decisions (re-authentication, MFA): a login link can be crafted without them, so the resource server or the application must also check the session's claims. |
 | Open redirect | `return_to` must be a same-origin relative path whose resolved path (after dot-segment removal) is in `oauth.return_to_allowed_paths`. | — |
 | Proxy abuse (SSRF, path traversal) | Explicit routes, HTTPS upstreams, rejection of dot segments, encoded separators and backslashes, a final URL check against the upstream prefix, and no redirect following. `Cookie`, `Authorization`, hop-by-hop and forwarding headers are never forwarded, and upstream `Set-Cookie` is never returned, whatever the header allow-lists say. | Point routes at the narrowest upstream base paths. |
@@ -84,7 +84,7 @@ only from Baffao).
   production.
 - Generate encryption keys with `openssl rand -base64 32`. Rotate them by prepending a new key
   (`k2:…,k1:…`) and removing the old one after `session.max_lifetime_secs`.
-- With more than one instance, use Redis storage so that sessions, login transactions, refresh locks and rate
+- With more than one instance, use Redis or PostgreSQL storage so that sessions, login transactions, refresh locks and rate
   limits are shared.
 
 ### Cookie session mode

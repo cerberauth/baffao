@@ -50,12 +50,22 @@ jobs:
           - 6379:6379
         options: >-
           --health-cmd "redis-cli ping" --health-interval 5s --health-timeout 3s --health-retries 10
+      postgres:
+        image: postgres:17-alpine
+        env:
+          POSTGRES_PASSWORD: baffao
+          POSTGRES_DB: baffao
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres" --health-interval 5s --health-timeout 3s --health-retries 10
     steps:
       - uses: actions/checkout@v7
       - uses: actions-rust-lang/setup-rust-toolchain@v2
       - run: cargo test --workspace --all-features
         env:
           BAFFAO_TEST_REDIS_URL: redis://127.0.0.1:6379
+          BAFFAO_TEST_POSTGRES_URL: postgres://postgres:baffao@127.0.0.1:5432/baffao
 
   hydra:
     name: Ory Hydra interop

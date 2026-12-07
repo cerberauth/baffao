@@ -14,8 +14,9 @@ the variable or `<VARIABLE>_FILE` (path to a file containing it), not both.
 | Variable | Description |
 |---|---|
 | `BAFFAO_CLIENT_SECRET` | OAuth client secret (required). |
-| `BAFFAO_ENCRYPTION_KEYS` | Comma-separated `id:base64` 256-bit keys. The first one encrypts and the others only decrypt (rotation). Required with Redis storage or cookie sessions outside `dev_mode`. Without it, an ephemeral key is generated. |
+| `BAFFAO_ENCRYPTION_KEYS` | Comma-separated `id:base64` 256-bit keys. The first one encrypts and the others only decrypt (rotation). Required with Redis or PostgreSQL storage, or cookie sessions, outside `dev_mode`. Without it, an ephemeral key is generated. |
 | `BAFFAO_REDIS_URL` | Redis URL (`rediss://` recommended), when it contains a password. |
+| `BAFFAO_POSTGRES_URL` | PostgreSQL URL (`postgres://user:password@host/db?sslmode=require`), when it contains a password. |
 | `BAFFAO_IDENTITY_SIGNING_KEYS` | Session mode: Ed25519 private keys (PKCS#8 PEM, `openssl genpkey -algorithm ed25519`) signing the identity JWT. The first key signs, all are published (rotation). Required with shared storage outside `dev_mode` when `upstream.identity_jwt` is set; otherwise an ephemeral key is generated. |
 
 ## Top level
@@ -231,10 +232,39 @@ and per session: `login` (30/60 s), `callback` (30/60 s), `check` (300/60 s), `t
 
 | Key | Default | Description |
 |---|---|---|
-| `type` | `"memory"` | `"memory"` (single instance) or `"redis"`. |
+| `type` | `"memory"` | `"memory"` (single instance), `"redis"` or `"postgres"`. |
 | `redis_url` | `null` | Prefer `BAFFAO_REDIS_URL`. Requires Redis ≥ 6.2. |
-| `key_prefix` | `"baffao:"` | Redis key prefix. |
+| `postgres_url` | `null` | Prefer `BAFFAO_POSTGRES_URL`. Outside `dev_mode` it must contain `sslmode=require` (the server certificate is verified). |
+| `postgres_ca_file` | `null` | PEM file with CA certificates trusted for PostgreSQL, in addition to the system roots. |
+| `postgres_max_connections` | `16` | PostgreSQL connection pool size. |
+| `key_prefix` | `"baffao:"` | Key prefix (Redis keys, PostgreSQL rows). |
 | `memory_max_entries` | `100000` | In-memory store limit. |
+
+### PostgreSQL
+
+The schema is created and upgraded by an explicit, idempotent command, to run before the first start and after each
+upgrade:
+
+```bash
+BAFFAO_POSTGRES_URL='postgres://baffao:…@db.internal/baffao?sslmode=require' baffao-server migrate
+```
+
+`serve` and `check-config` refuse to start while migrations are pending. Entries live in the `baffao_kv` table
+(`key`, `value`, `expires_at`); expired rows are never returned and are purged every minute. The database user only
+needs `SELECT`, `INSERT`, `UPDATE` and `DELETE` on `baffao_kv` once migrated.
+
+Trade-offs compared with Redis:
+
+- **Latency and load**: every session load, token cache update and rate-limit check is a SQL statement. Expect a few
+  milliseconds per request instead of sub-millisecond, and size `postgres_max_connections` (per instance) against
+  the database's connection limit.
+- **Rate-limit counters** are row updates (`INSERT … ON CONFLICT`). They are exact, but under heavy traffic they
+  produce write load and table churn; keep the edge rate limits in front of Baffao, or use
+  `BackendBuilder::rate_limit_store` with a memory or Redis store for counters.
+- **Expiry** is lazy: expired rows are invisible immediately but deleted by the periodic purge, so the table holds
+  up to a minute of expired entries. Autovacuum must keep up with the delete rate.
+- **Durability**: sessions survive restarts of the database, and no additional service is needed when PostgreSQL is
+  already operated.
 
 ## `telemetry`
 

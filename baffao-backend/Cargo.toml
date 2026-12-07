@@ -16,6 +16,8 @@ categories.workspace = true
 default = []
 # Redis storage for sessions, login transactions, locks and rate limits.
 redis = ["baffao-core/redis"]
+# PostgreSQL storage for sessions, login transactions, locks and rate limits.
+postgres = ["baffao-core/postgres"]
 
 [dependencies]
 baffao-core = { workspace = true, features = ["reqwest"] }

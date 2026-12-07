@@ -12,7 +12,7 @@ WASM, other HTTP frameworks). I/O is abstracted behind small traits:
 | Trait | Purpose | Implementations here |
 |---|---|---|
 | [`http_client::HttpClient`] | Calls to the authorization server | [`http_client::ReqwestHttpClient`] (feature `reqwest`) |
-| [`store::KvStore`] | TTL key/value storage (sessions, login transactions, locks, rate limits) | [`store::MemoryStore`], [`store::RedisStore`] (feature `redis`) |
+| [`store::KvStore`] | TTL key/value storage (sessions, login transactions, locks, rate limits) | [`store::MemoryStore`], `store::RedisStore` (feature `redis`), `store::PostgresStore` (feature `postgres`) |
 | [`client_auth::ClientAuthenticator`] | Client authentication at the token endpoint | `client_secret_basic`, `client_secret_post` |
 | [`hooks::TokenRequestCustomizer`] | Extra headers/parameters on token endpoint calls | — |
 | [`hooks::OutboundRequestSigner`] | Signing of requests sent to resource servers | — |

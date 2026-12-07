@@ -21,6 +21,8 @@ pub enum Command {
     Serve,
     /// Validate the configuration, discover the authorization server and exit.
     CheckConfig,
+    /// Apply the storage schema migrations (PostgreSQL storage) and exit.
+    Migrate,
     /// Probe a running server's `/healthz` endpoint (for container health checks).
     Healthcheck {
         /// URL to probe.
