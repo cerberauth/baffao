@@ -16,12 +16,13 @@ the variable or `<VARIABLE>_FILE` (path to a file containing it), not both.
 | `BAFFAO_CLIENT_SECRET` | OAuth client secret (required). |
 | `BAFFAO_ENCRYPTION_KEYS` | Comma-separated `id:base64` 256-bit keys. The first one encrypts and the others only decrypt (rotation). Required with Redis storage or cookie sessions outside `dev_mode`. Without it, an ephemeral key is generated. |
 | `BAFFAO_REDIS_URL` | Redis URL (`rediss://` recommended), when it contains a password. |
+| `BAFFAO_IDENTITY_SIGNING_KEYS` | Session mode: Ed25519 private keys (PKCS#8 PEM, `openssl genpkey -algorithm ed25519`) signing the identity JWT. The first key signs, all are published (rotation). Required with shared storage outside `dev_mode` when `upstream.identity_jwt` is set; otherwise an ephemeral key is generated. |
 
 ## Top level
 
 | Key | Default | Description |
 |---|---|---|
-| `mode` | `"bff"` | `"bff"` (Backend For Frontend) or `"tmb"` (Token-Mediating Backend). |
+| `mode` | `"bff"` | `"bff"` (Backend For Frontend), `"tmb"` (Token-Mediating Backend) or `"session"` (session-only, see [`upstream`](#upstream-session-mode)). |
 | `dev_mode` | `false` | Allows `http` URLs and insecure cookie flags. Never use in production. |
 | `base_path` | `"/baffao"` | Mount point of the endpoints (`""` for the root). |
 
@@ -106,6 +107,65 @@ the variable or `<VARIABLE>_FILE` (path to a file containing it), not both.
 | `retry_on_invalid_token` | `true` | Refresh and retry once on `401` with `invalid_token`. |
 | `forward_request_headers` | safe list | Request headers forwarded upstream. `Cookie`, `Authorization`, `Host`, hop-by-hop and `Forwarded` / `X-Forwarded-*` headers are refused. |
 | `forward_response_headers` | safe list | Response headers returned to the browser. `Set-Cookie` and hop-by-hop headers are refused. |
+
+## `upstream` (session mode)
+
+`mode: "session"` implements RFC 10017 §7.1: OpenID Connect login and a server-side cookie session, without OAuth
+between the browser and the application. Baffao keeps the login, callback, check and logout endpoints under
+`base_path` (same session, CSRF and logout behaviour as the BFF) and reverse-proxies **every other path** to one
+upstream application, adding the user identity. No access token is forwarded unless a route asks for it.
+
+| Key | Default | Description |
+|---|---|---|
+| `url` | required | Base URL of the application (HTTPS outside `dev_mode`). |
+| `public_paths` | `[]` | Path prefixes forwarded without a session. Other paths need one: navigations are redirected to the login (with `return_to`, if allowed by `oauth.return_to_allowed_paths`), other requests get `401 unauthenticated`. |
+| `identity_headers.enabled` | `true` | Send identity headers. |
+| `identity_headers.prefix` | `"x-baffao-"` | Header name prefix. **Every inbound header with this prefix is removed**, so clients cannot spoof them. |
+| `identity_headers.claims` | `[]` | Claims sent in addition to `sub` (from the ID Token, then UserInfo with `oauth.fetch_userinfo`). `email` becomes `x-baffao-email`, `preferred_username` becomes `x-baffao-preferred-username`. |
+| `identity_jwt` | `null` | Signed identity JWT, see below. |
+| `access_token_routes` | `[]` | `[{ "prefix", "scopes", "resource" }]`: paths that also receive `Authorization: Bearer <access token>` (refreshed as in the BFF), for applications that call OAuth APIs. |
+| `forward_cookies` | `false` | Forward the browser's cookies, except Baffao's, and return the application's `Set-Cookie`, except for Baffao's cookie names. |
+| `forward_request_headers` | BFF list + `user-agent`, `cache-control`, `pragma` | Request headers forwarded. `Cookie`, `Authorization`, hop-by-hop, forwarding and identity headers are refused. |
+| `forward_response_headers` | BFF list + `content-disposition`, `content-security-policy`, `link`, … | Response headers returned. |
+
+Body limits, the timeout and client IP forwarding come from `proxy.max_request_body_bytes`,
+`proxy.max_response_body_bytes`, `proxy.timeout_secs` and `proxy.forwarded`. State-changing requests (`POST`, `PUT`,
+`PATCH`, `DELETE`) with `Sec-Fetch-Site: cross-site` / `same-site` or a foreign `Origin` are refused before reaching
+the application; it should still protect its forms against CSRF. Redirects from the application are returned to the
+browser, not followed.
+
+Identity header values are UTF-8, percent-encoded for `%`, `,`, spaces, control and non-ASCII characters (decode
+them with any URL decoder). Arrays are comma-separated; numbers, booleans and objects are JSON.
+
+`identity_jwt`:
+
+| Key | Default | Description |
+|---|---|---|
+| `header` | `"x-baffao-identity"` | Header carrying the JWT (removed from inbound requests). |
+| `audience` | upstream origin | `aud` claim. |
+| `lifetime_secs` | `30` | `exp - iat`, at most 60. A fresh token is signed for every request. |
+| `claims` | `[]` | Claims added to `iss` (Baffao's origin), `aud`, `sub`, `iat`, `exp` and `jti`. |
+
+The JWT is signed with `EdDSA` (Ed25519). Upstreams verify it with the keys published at
+`GET <base_path>/jwks.json`, checking `iss`, `aud` and `exp`.
+
+```json
+{
+  "mode": "session",
+  "base_path": "/baffao",
+  "session": { "same_site": "lax" },
+  "upstream": {
+    "url": "https://app.internal:8443",
+    "public_paths": ["/assets", "/favicon.ico"],
+    "identity_headers": { "claims": ["email", "name"] },
+    "identity_jwt": { "claims": ["email"] }
+  }
+}
+```
+
+With `SameSite=Strict` (the default), users following a link from another site reach the application without their
+session cookie and go through the login again; `lax` avoids that, and state-changing cross-site requests are still
+refused as described above.
 
 ## `tmb` (Token-Mediating Backend)
 

@@ -73,6 +73,28 @@ fn is_safe(method: &Method) -> bool {
 }
 
 impl CsrfPolicy {
+    /// CSRF check for requests proxied to a session-mode upstream application, where
+    /// navigations and HTML form posts cannot carry a custom header: state-changing
+    /// requests are rejected when `Sec-Fetch-Site` is `cross-site` or `same-site`, or when
+    /// `Origin` is not allowed. Safe methods pass (the session cookie is `SameSite`).
+    pub fn check_unsafe_request(&self, method: &Method, headers: &HeaderMap) -> Result<(), CsrfViolation> {
+        if is_safe(method) {
+            return Ok(());
+        }
+        if let Some(site) = headers.get("sec-fetch-site").and_then(|v| v.to_str().ok()) {
+            if site.eq_ignore_ascii_case("cross-site") || site.eq_ignore_ascii_case("same-site") {
+                return Err(CsrfViolation::CrossSite);
+            }
+        }
+        if let Some(origin) = headers.get(http::header::ORIGIN) {
+            let origin = origin.to_str().unwrap_or("null");
+            if !self.allowed_origins.iter().any(|o| o.eq_ignore_ascii_case(origin)) {
+                return Err(CsrfViolation::OriginMismatch);
+            }
+        }
+        Ok(())
+    }
+
     /// Checks a request.
     ///
     /// `expected_token` is the session-bound token in [`CsrfMode::Token`] when the request
@@ -192,5 +214,18 @@ mod tests {
         let p = policy(CsrfMode::Header);
         let h = headers(&[("x-baffao-csrf", "1"), ("x-baffao-csrf", "1")]);
         assert_eq!(p.check(&Method::GET, &h, None), Err(CsrfViolation::InvalidHeader));
+    }
+
+    #[test]
+    fn unsafe_requests_to_session_upstream() {
+        let p = policy(CsrfMode::Header);
+        let h = headers;
+        assert!(p.check_unsafe_request(&Method::GET, &h(&[("sec-fetch-site", "cross-site")])).is_ok());
+        assert!(p.check_unsafe_request(&Method::POST, &h(&[])).is_ok());
+        assert!(p.check_unsafe_request(&Method::POST, &h(&[("sec-fetch-site", "same-origin")])).is_ok());
+        assert!(p.check_unsafe_request(&Method::POST, &h(&[("origin", "https://app.example")])).is_ok());
+        assert!(p.check_unsafe_request(&Method::POST, &h(&[("sec-fetch-site", "same-site")])).is_err());
+        assert!(p.check_unsafe_request(&Method::DELETE, &h(&[("sec-fetch-site", "cross-site")])).is_err());
+        assert!(p.check_unsafe_request(&Method::POST, &h(&[("origin", "https://evil.example")])).is_err());
     }
 }

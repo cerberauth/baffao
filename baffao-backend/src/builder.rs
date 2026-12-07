@@ -11,6 +11,7 @@ use baffao_core::csrf::CsrfPolicy;
 use baffao_core::events::{AuditSink, TracingAuditSink};
 use baffao_core::hooks::{OutboundRequestSigner, TokenRequestCustomizer};
 use baffao_core::http_client::{HttpClient, ReqwestHttpClient};
+use baffao_core::identity::IdentitySigner;
 use baffao_core::jwk::{allowed_algorithms, JwksCache};
 use baffao_core::oidc::IdTokenValidator;
 use baffao_core::policy::RequestPolicy;
@@ -50,6 +51,7 @@ pub struct BackendBuilder {
     sinks: Vec<Arc<dyn AuditSink>>,
     policies: Vec<Arc<dyn RequestPolicy>>,
     login_methods: Vec<Arc<dyn LoginMethod>>,
+    identity_signer: Option<IdentitySigner>,
     default_sink: bool,
 }
 
@@ -76,6 +78,7 @@ impl BackendBuilder {
             sinks: Vec::new(),
             policies: Vec::new(),
             login_methods: Vec::new(),
+            identity_signer: None,
             default_sink: true,
         }
     }
@@ -156,6 +159,13 @@ impl BackendBuilder {
     /// Adds a login method, mounted at `{base_path}/auth/login/{name}`.
     pub fn login_method(mut self, m: Arc<dyn LoginMethod>) -> Self {
         self.login_methods.push(m);
+        self
+    }
+
+    /// Keys signing the identity JWT sent to a session-mode upstream. Without keys, an
+    /// ephemeral key is generated: it changes on restart and differs between instances.
+    pub fn identity_signer(mut self, signer: IdentitySigner) -> Self {
+        self.identity_signer = Some(signer);
         self
     }
 
@@ -242,11 +252,11 @@ impl BackendBuilder {
         };
 
         let mut resources = o.resources.clone();
-        for r in &config.proxy.routes {
-            if let Some(res) = &r.resource {
-                if !resources.contains(res) {
-                    resources.push(res.clone());
-                }
+        let upstream_resources =
+            config.upstream.iter().flat_map(|u| u.access_token_routes.iter().filter_map(|r| r.resource.as_ref()));
+        for res in config.proxy.routes.iter().filter_map(|r| r.resource.as_ref()).chain(upstream_resources) {
+            if !resources.contains(res) {
+                resources.push(res.clone());
             }
         }
         let mut oauth = OAuthClient::new(
@@ -331,6 +341,20 @@ impl BackendBuilder {
             }
         }
 
+        let jwt_enabled = config.mode == crate::config::Mode::Session
+            && config.upstream.as_ref().is_some_and(|u| u.identity_jwt.is_some());
+        let identity_signer = match (jwt_enabled, self.identity_signer) {
+            (false, _) => None,
+            (true, Some(s)) => Some(s),
+            (true, None) => {
+                warnings.push(
+                    "no identity signing keys configured: using an ephemeral key (it changes on restart and differs between instances)"
+                        .into(),
+                );
+                Some(IdentitySigner::ephemeral())
+            }
+        };
+
         let csrf_key = keyring.derive_key("baffao-csrf-v1");
         let backend = Backend {
             inner: Arc::new(Inner {
@@ -350,6 +374,7 @@ impl BackendBuilder {
                 policies: self.policies,
                 signers: self.signers,
                 login_methods: self.login_methods,
+                identity_signer,
             }),
         };
         Ok((backend, warnings))

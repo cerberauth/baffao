@@ -97,6 +97,11 @@ async fn start(config: ServerConfig, check_only: bool) -> Result<(), String> {
     if shared_state && secrets.keyring.is_none() && !config.backend.dev_mode {
         return Err("BAFFAO_ENCRYPTION_KEYS (or BAFFAO_ENCRYPTION_KEYS_FILE) is required with shared storage or cookie sessions".into());
     }
+    let jwt = config.backend.mode == baffao_backend::Mode::Session
+        && config.backend.upstream.as_ref().is_some_and(|u| u.identity_jwt.is_some());
+    if jwt && shared_state && secrets.identity_signer.is_none() && !config.backend.dev_mode {
+        return Err("BAFFAO_IDENTITY_SIGNING_KEYS (or BAFFAO_IDENTITY_SIGNING_KEYS_FILE) is required for the identity JWT with shared storage".into());
+    }
     let (store, memory) = build_store(&config, &secrets).await?;
     let metrics = config.telemetry.metrics.enabled.then(|| Arc::new(Metrics::new()));
 
@@ -106,6 +111,9 @@ async fn start(config: ServerConfig, check_only: bool) -> Result<(), String> {
     }
     if let Some(keyring) = secrets.keyring {
         builder = builder.keyring(keyring);
+    }
+    if let Some(signer) = secrets.identity_signer {
+        builder = builder.identity_signer(signer);
     }
     if let Some(m) = &metrics {
         builder = builder.audit_sink(m.clone());

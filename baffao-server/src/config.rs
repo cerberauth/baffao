@@ -5,6 +5,7 @@ use std::net::SocketAddr;
 use std::path::Path;
 
 use baffao_backend::baffao_core::crypto::KeyRing;
+use baffao_backend::baffao_core::identity::IdentitySigner;
 use baffao_backend::baffao_core::secret::SecretString;
 use baffao_backend::BackendConfig;
 use serde::Deserialize;
@@ -198,6 +199,8 @@ pub struct Secrets {
     pub keyring: Option<KeyRing>,
     /// Redis URL.
     pub redis_url: Option<SecretString>,
+    /// Identity JWT signing keys (session mode).
+    pub identity_signer: Option<IdentitySigner>,
 }
 
 impl std::fmt::Debug for Secrets {
@@ -206,6 +209,7 @@ impl std::fmt::Debug for Secrets {
             .field("client_secret", &self.client_secret.as_ref().map(|_| "[REDACTED]"))
             .field("keyring", &self.keyring)
             .field("redis_url", &self.redis_url.as_ref().map(|_| "[REDACTED]"))
+            .field("identity_signer", &self.identity_signer)
             .finish()
     }
 }
@@ -238,7 +242,10 @@ impl Secrets {
             .map(|spec| KeyRing::parse(&spec).map_err(|e| Error(e.to_string())))
             .transpose()?;
         let redis_url = secret_from_env("BAFFAO_REDIS_URL", env)?.map(SecretString::from);
-        Ok(Self { client_secret, keyring, redis_url })
+        let identity_signer = secret_from_env("BAFFAO_IDENTITY_SIGNING_KEYS", env)?
+            .map(|pem| IdentitySigner::from_pem(&pem).map_err(|e| Error(e.to_string())))
+            .transpose()?;
+        Ok(Self { client_secret, keyring, redis_url, identity_signer })
     }
 }
 
@@ -307,6 +314,12 @@ mod tests {
         let both: HashMap<&str, String> =
             [("BAFFAO_CLIENT_SECRET", "a".into()), ("BAFFAO_CLIENT_SECRET_FILE", "b".into())].into();
         assert!(Secrets::load(&|k| both.get(k).cloned()).is_err());
+
+        let pem = include_str!("../../baffao-core/tests/fixtures/ed25519.pem");
+        let id: HashMap<&str, String> = [("BAFFAO_IDENTITY_SIGNING_KEYS", pem.into())].into();
+        assert!(Secrets::load(&|k| id.get(k).cloned()).unwrap().identity_signer.is_some());
+        let bad: HashMap<&str, String> = [("BAFFAO_IDENTITY_SIGNING_KEYS", "not a key".into())].into();
+        assert!(Secrets::load(&|k| bad.get(k).cloned()).is_err());
 
         let key = baffao_backend::baffao_core::crypto::b64url_encode(&[7u8; 32]);
         let keys: HashMap<&str, String> = [("BAFFAO_ENCRYPTION_KEYS", format!("k1:{key}"))].into();
