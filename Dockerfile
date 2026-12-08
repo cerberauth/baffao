@@ -4,7 +4,9 @@ RUN apt-get update && apt-get install -y --no-install-recommends cmake && rm -rf
 
 WORKDIR /app
 COPY . ./
-RUN cargo build --locked --release -p baffao-server
+RUN --mount=type=secret,id=ARGVIO_API_KEY,required=false \
+    ARGVIO_API_KEY="$(cat /run/secrets/ARGVIO_API_KEY 2>/dev/null || true)" \
+    cargo build --locked --release -p baffao-server
 
 FROM gcr.io/distroless/cc-debian12:nonroot AS runner
 

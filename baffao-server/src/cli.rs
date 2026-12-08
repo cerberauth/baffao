@@ -11,6 +11,10 @@ pub struct Cli {
     #[arg(short, long, env = "BAFFAO_CONFIG", default_value = "config/default.json", global = true)]
     pub config: PathBuf,
 
+    /// Opt out of sending anonymous usage statistics and crash reports to help improve the tool.
+    #[arg(long, global = true)]
+    pub sqa_opt_out: bool,
+
     #[command(subcommand)]
     pub command: Option<Command>,
 }
