@@ -1,13 +1,13 @@
 //! Anonymous usage analytics, sent to Argvio by official release builds only.
 
 use std::ffi::OsString;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicI64, AtomicU64, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use argvio::{
     chain_providers, Client, CounterHandle, DurationHandle, EnvConsentProvider, ErrorCategory, MetricOptions,
-    StaticProvider, Tier, ValueHandle,
+    OperationKind, Outcome, ServiceOptions, StaticProvider, Tier, Unit, ValueHandle,
 };
 use argvio_clap::{Classification, Telemetry};
 use axum::extract::Request;
@@ -55,16 +55,26 @@ impl Usage {
             builder = builder.disabled();
         }
         let client = builder.build();
-        let telemetry = Telemetry::new(root, &client);
+        let telemetry = Telemetry::new(root, &client).service("serve");
         Self { client, telemetry }
     }
 
     pub fn parse(&self) -> ArgMatches {
-        self.telemetry.get_matches()
+        let args: Vec<OsString> = std::env::args_os().collect();
+        let matches = self.telemetry.get_matches_from(args.clone());
+        if matches.subcommand().is_some() {
+            return matches;
+        }
+        self.telemetry.get_matches_from(args.into_iter().chain([OsString::from("serve")]))
     }
 
-    pub fn run(&self, matches: &ArgMatches, handler: impl FnOnce() -> Result<(), Failure>) -> Result<(), Failure> {
-        self.telemetry.run_classified(matches, |_| handler(), classify)
+    pub fn run(
+        &self,
+        matches: &ArgMatches,
+        config: Option<&ServerConfig>,
+        handler: impl FnOnce() -> Result<(), Failure>,
+    ) -> Result<(), Failure> {
+        self.telemetry.clone().service_options(service_options(config)).run_classified(matches, |_| handler(), classify)
     }
 
     pub fn serve(&self, config: &ServerConfig) -> ServeUsage {
@@ -89,6 +99,116 @@ fn classify(failure: &Failure) -> Classification {
         _ => ErrorCategory::Unknown,
     };
     Classification { category, reason: Some(failure.reason) }
+}
+
+static IN_FLIGHT: AtomicI64 = AtomicI64::new(0);
+
+struct Traits {
+    storage: &'static str,
+    mode: &'static str,
+    session: &'static str,
+    features: [(&'static str, bool); 8],
+}
+
+impl Traits {
+    fn of(config: &ServerConfig) -> Self {
+        let backend = &config.backend;
+        Self {
+            storage: match config.storage.kind {
+                StorageKind::Memory => "memory",
+                StorageKind::Redis => "redis",
+                StorageKind::Postgres => "postgres",
+            },
+            mode: match backend.mode {
+                Mode::Bff => "bff",
+                Mode::Tmb => "tmb",
+                Mode::Session => "session",
+            },
+            session: match backend.session.mode {
+                SessionMode::Server => "server",
+                SessionMode::Cookie => "cookie",
+            },
+            features: [
+                ("serve.dev-mode", backend.dev_mode),
+                ("serve.custom-base-path", backend.base_path != DEFAULT_BASE_PATH),
+                ("serve.static-files", backend.static_files.is_some()),
+                ("serve.cors", !backend.cors.allowed_origins.is_empty()),
+                ("serve.backchannel-logout", backend.oauth.backchannel_logout),
+                ("serve.identity-jwt", backend.upstream.as_ref().is_some_and(|u| u.identity_jwt.is_some())),
+                ("serve.prometheus-metrics", config.telemetry.metrics.enabled),
+                ("serve.otlp-export", config.telemetry.otlp.endpoint.is_some()),
+            ],
+        }
+    }
+
+    fn settings(&self) -> Vec<(&'static str, &'static str)> {
+        let mut settings = vec![("storage", self.storage), ("mode", self.mode), ("session", self.session)];
+        settings.extend(
+            self.features.iter().map(|(name, on)| (name.trim_start_matches("serve."), if *on { "on" } else { "off" })),
+        );
+        settings
+    }
+}
+
+fn service_options(config: Option<&ServerConfig>) -> ServiceOptions {
+    let options = ServiceOptions::default()
+        .gauge("baffao.requests-in-flight", Unit::Count, || IN_FLIGHT.load(Ordering::Relaxed).max(0) as f64);
+    match config {
+        Some(config) => Traits::of(config).settings().into_iter().fold(options, |o, (k, v)| o.setting(k, v)),
+        None => options,
+    }
+}
+
+struct Inflight<'a> {
+    client: &'a Client,
+    name: String,
+    start: Instant,
+    finished: bool,
+}
+
+impl<'a> Inflight<'a> {
+    fn enter(client: &'a Client, name: String) -> Self {
+        IN_FLIGHT.fetch_add(1, Ordering::Relaxed);
+        Self { client, name, start: Instant::now(), finished: false }
+    }
+
+    fn finish(mut self, status: u16) {
+        self.finished = true;
+        self.client.record_operation(
+            &self.name,
+            OperationKind::Http,
+            Outcome::for_http_status(status),
+            self.start.elapsed(),
+        );
+    }
+}
+
+impl Drop for Inflight<'_> {
+    fn drop(&mut self) {
+        IN_FLIGHT.fetch_sub(1, Ordering::Relaxed);
+        if !self.finished {
+            self.client.record_operation(&self.name, OperationKind::Http, Outcome::Canceled, self.start.elapsed());
+        }
+    }
+}
+
+fn operation_name(method: &str, endpoint: &str) -> String {
+    let route = match endpoint {
+        "login" => "/auth/login",
+        "callback" => "/auth/callback",
+        "check" => "/auth/check",
+        "logout" => "/auth/logout",
+        "token" => "/auth/token",
+        "backchannel-logout" => "/auth/backchannel-logout",
+        "login-method" => "/auth/login/{method}",
+        "proxy" => "/proxy/*",
+        "jwks" => "/jwks.json",
+        "upstream" => "/upstream/*",
+        "static" => "/static/*",
+        "healthz" => "/healthz",
+        _ => return "unmatched".to_owned(),
+    };
+    format!("{} {route}", method.to_ascii_uppercase())
 }
 
 struct Layout {
@@ -124,34 +244,10 @@ pub struct ServeUsage {
 
 impl ServeUsage {
     fn new(client: &Client, config: &ServerConfig) -> Self {
+        let traits = Traits::of(config);
         let backend = &config.backend;
-        let storage = match config.storage.kind {
-            StorageKind::Memory => "memory",
-            StorageKind::Redis => "redis",
-            StorageKind::Postgres => "postgres",
-        };
-        let mode = match backend.mode {
-            Mode::Bff => "bff",
-            Mode::Tmb => "tmb",
-            Mode::Session => "session",
-        };
-        let session = match backend.session.mode {
-            SessionMode::Server => "server",
-            SessionMode::Cookie => "cookie",
-        };
-        let features = [
-            ("serve.dev-mode", backend.dev_mode),
-            ("serve.custom-base-path", backend.base_path != DEFAULT_BASE_PATH),
-            ("serve.static-files", backend.static_files.is_some()),
-            ("serve.cors", !backend.cors.allowed_origins.is_empty()),
-            ("serve.backchannel-logout", backend.oauth.backchannel_logout),
-            ("serve.identity-jwt", backend.upstream.as_ref().is_some_and(|u| u.identity_jwt.is_some())),
-            ("serve.prometheus-metrics", config.telemetry.metrics.enabled),
-            ("serve.otlp-export", config.telemetry.otlp.endpoint.is_some()),
-        ]
-        .into_iter()
-        .filter_map(|(name, on)| on.then_some(name))
-        .collect();
+        let (storage, mode, session) = (traits.storage, traits.mode, traits.session);
+        let features = traits.features.into_iter().filter_map(|(name, on)| on.then_some(name)).collect();
         let dims = |keys: &[&str]| MetricOptions::new().dims(keys.iter().copied());
 
         Self {
@@ -213,8 +309,10 @@ impl ServeUsage {
         let endpoint = endpoint_of(req.uri().path(), &s.layout);
         let method = method_label(req.method().as_str());
         let start = Instant::now();
+        let operation = Inflight::enter(&s.client, operation_name(method, endpoint));
         let response = next.run(req).await;
         let status = response.status().as_u16();
+        operation.finish(status);
 
         s.requests_seen.fetch_add(1, Ordering::Relaxed);
         s.requests.add(1, &[endpoint, method, status_class(status)]);
@@ -363,6 +461,63 @@ mod tests {
         for code in [400, 401, 403, 404, 405, 409, 413, 415, 429, 500, 502, 503, 504] {
             assert_eq!(error_code(code), code.to_string());
         }
+    }
+
+    #[test]
+    fn operation_names_are_route_templates_the_server_accepts() {
+        for endpoint in [
+            "login",
+            "callback",
+            "check",
+            "logout",
+            "token",
+            "backchannel-logout",
+            "login-method",
+            "proxy",
+            "jwks",
+            "upstream",
+            "static",
+            "healthz",
+            "other",
+        ] {
+            for method in ["get", "post", "other"] {
+                let name = operation_name(method, endpoint);
+                assert!(argvio::is_valid_operation_name(&name), "{name}");
+            }
+        }
+        assert_eq!(operation_name("get", "login-method"), "GET /auth/login/{method}");
+        assert_eq!(operation_name("other", "proxy"), "OTHER /proxy/*");
+        assert_eq!(operation_name("get", "other"), "unmatched");
+    }
+
+    #[test]
+    fn settings_are_fixed_identifiers() {
+        let raw = serde_json::from_str(include_str!("../../config/default.json")).unwrap();
+        let config = ServerConfig::from_value(raw).unwrap();
+        let settings = Traits::of(&config).settings();
+        assert!(settings.contains(&("storage", "memory")));
+        assert!(settings.contains(&("dev-mode", "off")));
+        for (key, value) in settings {
+            for part in [key, value] {
+                assert!(
+                    part.starts_with(|c: char| c.is_ascii_lowercase() || c.is_ascii_digit())
+                        && part.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || "._-".contains(c)),
+                    "{part}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn in_flight_requests_are_counted_while_a_request_runs() {
+        let client = argvio::ClientBuilder::new("key", "baffao-server", "test").disabled().build();
+        let before = IN_FLIGHT.load(Ordering::Relaxed);
+        let first = Inflight::enter(&client, "GET /healthz".into());
+        let second = Inflight::enter(&client, "unmatched".into());
+        assert_eq!(IN_FLIGHT.load(Ordering::Relaxed), before + 2);
+        first.finish(200);
+        drop(second);
+        assert_eq!(IN_FLIGHT.load(Ordering::Relaxed), before);
     }
 
     #[test]

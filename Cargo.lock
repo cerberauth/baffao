@@ -94,9 +94,9 @@ checksum = "03918c3dbd7701a85c6b9887732e2921175f26c350b4563841d0958c21d57e6d"
 
 [[package]]
 name = "argvio"
-version = "0.1.0"
+version = "0.1.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "8850594ef8d0a4b9f97be84f84025bcba2bf921ea025a019df10697e4986b070"
+checksum = "f994f1a6ac21b69f5dfe9abe3160701794927220a7a1f32cf4661058ca4bb749"
 dependencies = [
  "getrandom 0.3.4",
  "http",
@@ -110,9 +110,9 @@ dependencies = [
 
 [[package]]
 name = "argvio-clap"
-version = "0.1.0"
+version = "0.1.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "f35baf652bdc400d45cb3f6aab3313d375f0d3fe99bee0cfb243c637a8acc25f"
+checksum = "7ce8583c5b554408decb0db0fc1e5272746be12151be8a2183897dfb0e94926f"
 dependencies = [
  "argvio",
  "clap",
