@@ -49,7 +49,7 @@ configurations in this repository.
 
 Out of scope: vulnerabilities of the authorization server or resource servers, issues that need a compromised host or
 configuration file, `dev_mode`, and the limits that no BFF can remove (malicious JavaScript running in the
-application can use the session, see [docs/threat-model.md](docs/threat-model.md)).
+application can use the session, see [https://www.cerberauth.com/docs/open-source/baffao/threat-model/](https://www.cerberauth.com/docs/open-source/baffao/threat-model/)).
 
 ## Hardening in this repository
 
