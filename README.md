@@ -44,8 +44,8 @@ export BAFFAO_ENCRYPTION_KEYS="k1:$(openssl rand -base64 32)"   # or BAFFAO_ENCR
 ./target/release/baffao-server --config config/default.json serve
 ```
 
-See [docs/configuration.md](docs/configuration.md) for every option, [examples/hydra-example](examples/hydra-example)
-for a local setup with Ory Hydra, and [docs/authorization-server-checklist.md](docs/authorization-server-checklist.md)
+See [https://www.cerberauth.com/docs/open-source/baffao/configuration/](https://www.cerberauth.com/docs/open-source/baffao/configuration/) for every option, [examples/hydra-example](examples/hydra-example)
+for a local setup with Ory Hydra, and [https://www.cerberauth.com/docs/open-source/baffao/authorization-server-checklist/](https://www.cerberauth.com/docs/open-source/baffao/authorization-server-checklist/)
 for the authorization server side.
 
 ### Frontend usage (BFF)
@@ -105,11 +105,11 @@ let app: axum::Router = backend.router();
 
 ## Security documentation
 
-- [Threat model and deployment guidance](docs/threat-model.md)
-- [RFC 10017 conformance checklist](docs/rfc10017-conformance.md)
-- [Authorization server configuration checklist](docs/authorization-server-checklist.md)
+- [Threat model and deployment guidance](https://www.cerberauth.com/docs/open-source/baffao/threat-model/)
+- [RFC 10017 conformance checklist](https://www.cerberauth.com/docs/open-source/baffao/rfc10017-conformance/)
+- [Authorization server configuration checklist](https://www.cerberauth.com/docs/open-source/baffao/authorization-server-checklist/)
 - [Security policy and vulnerability reporting](SECURITY.md)
-- [Comparison with other session, BFF and proxy approaches](docs/comparison.md)
+- [Comparison with other session, BFF and proxy approaches](https://www.cerberauth.com/docs/open-source/baffao/comparison/)
 
 ## Baffao Enterprise
 
