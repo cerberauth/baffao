@@ -23,7 +23,12 @@ impl Usage {
         self.root.clone().get_matches()
     }
 
-    pub fn run(&self, _: &ArgMatches, handler: impl FnOnce() -> Result<(), Failure>) -> Result<(), Failure> {
+    pub fn run(
+        &self,
+        _: &ArgMatches,
+        _: Option<&ServerConfig>,
+        handler: impl FnOnce() -> Result<(), Failure>,
+    ) -> Result<(), Failure> {
         handler()
     }
 

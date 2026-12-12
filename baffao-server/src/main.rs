@@ -27,7 +27,8 @@ fn main() -> ExitCode {
     let matches = usage.parse();
     let cli = Cli::from_arg_matches(&matches).unwrap_or_else(|e| e.exit());
     let runtime = tokio::runtime::Builder::new_multi_thread().enable_all().build().expect("tokio runtime");
-    let result = usage.run(&matches, || {
+    let preview = matches!(cli.command, Some(Command::Serve)).then(|| ServerConfig::load(&cli.config).ok()).flatten();
+    let result = usage.run(&matches, preview.as_ref(), || {
         runtime.block_on(async {
             match cli.command.as_ref().unwrap_or(&Command::Serve) {
                 Command::Healthcheck { url } => healthcheck(url).await,
