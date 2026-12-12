@@ -37,10 +37,10 @@ prometheus = { workspace = true }
 async-trait = { workspace = true }
 thiserror = { workspace = true }
 
-opentelemetry = { version = "0.31", optional = true }
+opentelemetry = { version = "0.33", optional = true }
 opentelemetry_sdk = { version = "0.31", optional = true }
-opentelemetry-otlp = { version = "0.31", optional = true }
-tracing-opentelemetry = { version = "0.32", optional = true }
+opentelemetry-otlp = { version = "0.33", optional = true }
+tracing-opentelemetry = { version = "0.34", optional = true }
 
 [dev-dependencies]
 tempfile = "3"
