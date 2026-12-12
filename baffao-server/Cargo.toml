@@ -13,11 +13,13 @@ keywords.workspace = true
 categories.workspace = true
 
 [features]
-default = ["redis", "postgres"]
+default = ["redis", "postgres", "argvio"]
 # Redis storage backend.
 redis = ["baffao-backend/redis"]
 # PostgreSQL storage backend.
 postgres = ["baffao-backend/postgres"]
+# Anonymous usage analytics (Argvio), sent only by official release builds.
+argvio = ["dep:argvio", "dep:argvio-clap"]
 # OpenTelemetry (OTLP/HTTP) trace export.
 otel = ["dep:opentelemetry", "dep:opentelemetry_sdk", "dep:opentelemetry-otlp", "dep:tracing-opentelemetry"]
 
@@ -36,6 +38,9 @@ tracing-subscriber = { workspace = true }
 prometheus = { workspace = true }
 async-trait = { workspace = true }
 thiserror = { workspace = true }
+
+argvio = { workspace = true, optional = true }
+argvio-clap = { workspace = true, optional = true }
 
 opentelemetry = { version = "0.31", optional = true }
 opentelemetry_sdk = { version = "0.31", optional = true }

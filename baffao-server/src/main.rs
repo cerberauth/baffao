@@ -2,7 +2,10 @@
 
 mod cli;
 mod config;
+mod failure;
 mod telemetry;
+#[cfg_attr(not(feature = "argvio"), path = "usage_off.rs")]
+mod usage;
 
 use std::net::SocketAddr;
 use std::process::ExitCode;
@@ -11,30 +14,41 @@ use std::time::Duration;
 
 use baffao_backend::baffao_core::store::{KvStore, MemoryStore};
 use baffao_backend::{Backend, BackendBuilder};
-use clap::Parser;
+use clap::{CommandFactory, FromArgMatches};
 
 use cli::{Cli, Command};
 use config::{Secrets, ServerConfig, StorageKind};
+use failure::{fail, Failure};
 use telemetry::Metrics;
+use usage::{ServeUsage, Usage};
 
 fn main() -> ExitCode {
-    let cli = Cli::parse();
+    let usage = Usage::new(Cli::command());
+    let matches = usage.parse();
+    let cli = Cli::from_arg_matches(&matches).unwrap_or_else(|e| e.exit());
     let runtime = tokio::runtime::Builder::new_multi_thread().enable_all().build().expect("tokio runtime");
-    runtime.block_on(async move {
-        match cli.command.unwrap_or(Command::Serve) {
-            Command::Healthcheck { url } => healthcheck(&url).await,
-            Command::CheckConfig => run(&cli.config, Mode::Check).await,
-            Command::Serve => run(&cli.config, Mode::Serve).await,
-            Command::Migrate => run(&cli.config, Mode::Migrate).await,
-        }
-    })
+    let result = usage.run(&matches, || {
+        runtime.block_on(async {
+            match cli.command.as_ref().unwrap_or(&Command::Serve) {
+                Command::Healthcheck { url } => healthcheck(url).await,
+                Command::CheckConfig => run(&cli.config, Mode::Check, &usage).await,
+                Command::Serve => run(&cli.config, Mode::Serve, &usage).await,
+                Command::Migrate => run(&cli.config, Mode::Migrate, &usage).await,
+            }
+        })
+    });
+    usage.finish();
+    match result {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(_) => ExitCode::FAILURE,
+    }
 }
 
-async fn healthcheck(url: &str) -> ExitCode {
+async fn healthcheck(url: &str) -> Result<(), Failure> {
     let client = reqwest::Client::builder().timeout(Duration::from_secs(3)).build().expect("client");
     match client.get(url).send().await {
-        Ok(r) if r.status().is_success() => ExitCode::SUCCESS,
-        _ => ExitCode::FAILURE,
+        Ok(r) if r.status().is_success() => Ok(()),
+        _ => Err(Failure::new("unhealthy", "health check failed")),
     }
 }
 
@@ -45,26 +59,20 @@ enum Mode {
     Migrate,
 }
 
-async fn run(path: &std::path::Path, mode: Mode) -> ExitCode {
-    let config = match ServerConfig::load(path) {
-        Ok(c) => c,
-        Err(e) => {
-            eprintln!("{e}");
-            return ExitCode::FAILURE;
-        }
-    };
+async fn run(path: &std::path::Path, mode: Mode, usage: &Usage) -> Result<(), Failure> {
+    let config = ServerConfig::load(path).map_err(|e| {
+        eprintln!("{e}");
+        Failure::new("config", e)
+    })?;
     let _telemetry = telemetry::init(&config.telemetry);
     let result = match mode {
         Mode::Migrate => migrate(&config).await,
-        _ => start(config, mode == Mode::Check).await,
+        _ => start(config, mode == Mode::Check, usage).await,
     };
-    match result {
-        Ok(()) => ExitCode::SUCCESS,
-        Err(e) => {
-            tracing::error!("{e}");
-            ExitCode::FAILURE
-        }
+    if let Err(e) = &result {
+        tracing::error!("{}", e.message);
     }
+    result
 }
 
 /// Store that needs periodic expiry purges.
@@ -76,7 +84,7 @@ enum Purgeable {
     Postgres(baffao_backend::baffao_core::store::PostgresStore),
 }
 
-async fn build_store(config: &ServerConfig, secrets: &Secrets) -> Result<(Arc<dyn KvStore>, Purgeable), String> {
+async fn build_store(config: &ServerConfig, secrets: &Secrets) -> Result<(Arc<dyn KvStore>, Purgeable), Failure> {
     match config.storage.kind {
         StorageKind::Memory => {
             let store = Arc::new(MemoryStore::new(config.storage.memory_max_entries));
@@ -89,29 +97,34 @@ async fn build_store(config: &ServerConfig, secrets: &Secrets) -> Result<(Arc<dy
                 .as_ref()
                 .map(|u| baffao_backend::baffao_core::secret::ExposeSecret::expose_secret(u).to_owned())
                 .or_else(|| config.storage.redis_url.clone())
-                .ok_or("storage.type is redis but no BAFFAO_REDIS_URL / storage.redis_url is set")?;
+                .ok_or_else(|| {
+                    Failure::new("config", "storage.type is redis but no BAFFAO_REDIS_URL / storage.redis_url is set")
+                })?;
             if !url.starts_with("rediss://") && !config.backend.dev_mode {
                 tracing::warn!("Redis connection is not using TLS (rediss://)");
             }
             let store =
                 baffao_backend::baffao_core::store::RedisStore::connect(&url, config.storage.key_prefix.clone())
                     .await
-                    .map_err(|e| format!("cannot connect to Redis: {e}"))?;
-            store.ping().await.map_err(|e| format!("Redis ping failed: {e}"))?;
+                    .map_err(|e| Failure::new("storage", format!("cannot connect to Redis: {e}")))?;
+            store.ping().await.map_err(|e| Failure::new("storage", format!("Redis ping failed: {e}")))?;
             Ok((Arc::new(store), Purgeable::None))
         }
         #[cfg(not(feature = "redis"))]
         StorageKind::Redis => {
             let _ = secrets;
-            Err("storage.type is redis but baffao-server was built without the `redis` feature".into())
+            Err(Failure::new("config", "storage.type is redis but baffao-server was built without the `redis` feature"))
         }
         #[cfg(feature = "postgres")]
         StorageKind::Postgres => {
             let store = connect_postgres(config, secrets).await?;
-            let pending = store.pending_migrations().await.map_err(|e| e.to_string())?;
+            let pending = store.pending_migrations().await.map_err(fail("storage"))?;
             if !pending.is_empty() {
-                return Err(format!(
-                    "the PostgreSQL schema is not up to date (pending migrations {pending:?}): run `baffao-server migrate`"
+                return Err(Failure::new(
+                    "schema",
+                    format!(
+                        "the PostgreSQL schema is not up to date (pending migrations {pending:?}): run `baffao-server migrate`"
+                    ),
                 ));
             }
             Ok((Arc::new(store.clone()), Purgeable::Postgres(store)))
@@ -119,7 +132,10 @@ async fn build_store(config: &ServerConfig, secrets: &Secrets) -> Result<(Arc<dy
         #[cfg(not(feature = "postgres"))]
         StorageKind::Postgres => {
             let _ = secrets;
-            Err("storage.type is postgres but baffao-server was built without the `postgres` feature".into())
+            Err(Failure::new(
+                "config",
+                "storage.type is postgres but baffao-server was built without the `postgres` feature",
+            ))
         }
     }
 }
@@ -128,7 +144,7 @@ async fn build_store(config: &ServerConfig, secrets: &Secrets) -> Result<(Arc<dy
 async fn connect_postgres(
     config: &ServerConfig,
     secrets: &Secrets,
-) -> Result<baffao_backend::baffao_core::store::PostgresStore, String> {
+) -> Result<baffao_backend::baffao_core::store::PostgresStore, Failure> {
     use baffao_backend::baffao_core::store::{PostgresOptions, PostgresStore};
 
     let url = secrets
@@ -136,11 +152,13 @@ async fn connect_postgres(
         .as_ref()
         .map(|u| baffao_backend::baffao_core::secret::ExposeSecret::expose_secret(u).to_owned())
         .or_else(|| config.storage.postgres_url.clone())
-        .ok_or("storage.type is postgres but no BAFFAO_POSTGRES_URL / storage.postgres_url is set")?;
+        .ok_or_else(|| {
+            Failure::new("config", "storage.type is postgres but no BAFFAO_POSTGRES_URL / storage.postgres_url is set")
+        })?;
     let ca_certificates_pem = match &config.storage.postgres_ca_file {
-        Some(path) => Some(
-            std::fs::read(path).map_err(|e| format!("cannot read storage.postgres_ca_file {}: {e}", path.display()))?,
-        ),
+        Some(path) => Some(std::fs::read(path).map_err(|e| {
+            Failure::new("config", format!("cannot read storage.postgres_ca_file {}: {e}", path.display()))
+        })?),
         None => None,
     };
     let options = PostgresOptions {
@@ -150,15 +168,15 @@ async fn connect_postgres(
     };
     PostgresStore::connect(&url, config.storage.key_prefix.clone(), options)
         .await
-        .map_err(|e| format!("cannot connect to PostgreSQL: {e}"))
+        .map_err(|e| Failure::new("storage", format!("cannot connect to PostgreSQL: {e}")))
 }
 
-async fn migrate(config: &ServerConfig) -> Result<(), String> {
+async fn migrate(config: &ServerConfig) -> Result<(), Failure> {
     #[cfg(feature = "postgres")]
     if config.storage.kind == StorageKind::Postgres {
-        let secrets = Secrets::from_env().map_err(|e| e.to_string())?;
+        let secrets = Secrets::from_env().map_err(fail("secrets"))?;
         let store = connect_postgres(config, &secrets).await?;
-        let applied = store.migrate().await.map_err(|e| format!("migration failed: {e}"))?;
+        let applied = store.migrate().await.map_err(|e| Failure::new("migrate", format!("migration failed: {e}")))?;
         tracing::info!(?applied, "PostgreSQL schema is up to date");
         return Ok(());
     }
@@ -166,17 +184,24 @@ async fn migrate(config: &ServerConfig) -> Result<(), String> {
     Ok(())
 }
 
-async fn start(config: ServerConfig, check_only: bool) -> Result<(), String> {
-    let secrets = Secrets::from_env().map_err(|e| e.to_string())?;
+async fn start(config: ServerConfig, check_only: bool, usage: &Usage) -> Result<(), Failure> {
+    let begun = std::time::Instant::now();
+    let secrets = Secrets::from_env().map_err(fail("secrets"))?;
     let shared_state = config.storage.kind != StorageKind::Memory
         || config.backend.session.mode == baffao_backend::config::SessionMode::Cookie;
     if shared_state && secrets.keyring.is_none() && !config.backend.dev_mode {
-        return Err("BAFFAO_ENCRYPTION_KEYS (or BAFFAO_ENCRYPTION_KEYS_FILE) is required with shared storage or cookie sessions".into());
+        return Err(Failure::new(
+            "config",
+            "BAFFAO_ENCRYPTION_KEYS (or BAFFAO_ENCRYPTION_KEYS_FILE) is required with shared storage or cookie sessions",
+        ));
     }
     let jwt = config.backend.mode == baffao_backend::Mode::Session
         && config.backend.upstream.as_ref().is_some_and(|u| u.identity_jwt.is_some());
     if jwt && shared_state && secrets.identity_signer.is_none() && !config.backend.dev_mode {
-        return Err("BAFFAO_IDENTITY_SIGNING_KEYS (or BAFFAO_IDENTITY_SIGNING_KEYS_FILE) is required for the identity JWT with shared storage".into());
+        return Err(Failure::new(
+            "config",
+            "BAFFAO_IDENTITY_SIGNING_KEYS (or BAFFAO_IDENTITY_SIGNING_KEYS_FILE) is required for the identity JWT with shared storage",
+        ));
     }
     let (store, purgeable) = build_store(&config, &secrets).await?;
     let metrics = config.telemetry.metrics.enabled.then(|| Arc::new(Metrics::new()));
@@ -194,7 +219,11 @@ async fn start(config: ServerConfig, check_only: bool) -> Result<(), String> {
     if let Some(m) = &metrics {
         builder = builder.audit_sink(m.clone());
     }
-    let (backend, warnings) = builder.build().await.map_err(|e| e.to_string())?;
+    let usage = (!check_only).then(|| usage.serve(&config));
+    if let Some(sink) = usage.as_ref().and_then(ServeUsage::sink) {
+        builder = builder.audit_sink(sink);
+    }
+    let (backend, warnings) = builder.build().await.map_err(fail("config"))?;
     for w in &warnings {
         tracing::warn!("{w}");
     }
@@ -202,7 +231,8 @@ async fn start(config: ServerConfig, check_only: bool) -> Result<(), String> {
     if check_only {
         return Ok(());
     }
-    serve(config, backend, purgeable, metrics).await
+    let usage = usage.expect("set unless check_only");
+    serve(config, backend, purgeable, metrics, usage, begun).await
 }
 
 async fn serve(
@@ -210,7 +240,9 @@ async fn serve(
     backend: Backend,
     purgeable: Purgeable,
     metrics: Option<Arc<Metrics>>,
-) -> Result<(), String> {
+    usage: ServeUsage,
+    begun: std::time::Instant,
+) -> Result<(), Failure> {
     if !matches!(purgeable, Purgeable::None) {
         tokio::spawn(async move {
             let mut tick = tokio::time::interval(Duration::from_secs(60));
@@ -229,7 +261,7 @@ async fn serve(
             }
         });
     }
-    let mut app = backend.router();
+    let mut app = usage.layer(backend.router());
     if let Some(m) = &metrics {
         let mw = m.clone();
         app = app.layer(axum::middleware::from_fn(move |req, next| mw.clone().middleware(req, next)));
@@ -237,7 +269,7 @@ async fn serve(
         let router = m.clone().router();
         let listener = tokio::net::TcpListener::bind(addr)
             .await
-            .map_err(|e| format!("cannot bind metrics listener {addr}: {e}"))?;
+            .map_err(|e| Failure::new("listen", format!("cannot bind metrics listener {addr}: {e}")))?;
         tracing::info!(%addr, "metrics endpoint listening");
         tokio::spawn(async move {
             if let Err(e) = axum::serve(listener, router).await {
@@ -246,12 +278,17 @@ async fn serve(
         });
     }
     let addr = config.server.listen;
-    let listener = tokio::net::TcpListener::bind(addr).await.map_err(|e| format!("cannot bind {addr}: {e}"))?;
+    let listener = tokio::net::TcpListener::bind(addr)
+        .await
+        .map_err(|e| Failure::new("listen", format!("cannot bind {addr}: {e}")))?;
     tracing::info!(%addr, "baffao listening");
-    axum::serve(listener, app.into_make_service_with_connect_info::<SocketAddr>())
+    usage.started(begun.elapsed());
+    let served = axum::serve(listener, app.into_make_service_with_connect_info::<SocketAddr>())
         .with_graceful_shutdown(shutdown_signal())
         .await
-        .map_err(|e| e.to_string())
+        .map_err(fail("serve"));
+    usage.stopped();
+    served
 }
 
 async fn shutdown_signal() {
