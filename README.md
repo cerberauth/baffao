@@ -1,6 +1,7 @@
 # Baffao
 
-Baffao is a Rust implementation of the backend patterns of
+Keep OAuth tokens out of the browser. Baffao is a Rust server that signs your users in with OAuth 2.0 / OpenID Connect,
+keeps their tokens on the server and gives your frontend an `HttpOnly` cookie. It implements the backend patterns of
 [RFC 10017 / BCP 212 "OAuth 2.0 for Browser-Based Applications"](https://www.rfc-editor.org/rfc/rfc10017.html):
 
 - **Backend For Frontend (BFF)** (§6.1), recommended: Baffao is the OAuth client, keeps every token server-side and
@@ -10,27 +11,16 @@ Baffao is a Rust implementation of the backend patterns of
 - **Session-only** (§7.1): OpenID Connect login and a cookie session in front of one upstream application, which
   receives identity headers or a short-lived signed identity JWT instead of OAuth tokens.
 
-It is distributed as a library (`baffao-core`, `baffao-backend`) and as a ready-to-deploy server (`baffao-server`).
+It is distributed as a ready-to-deploy server (`baffao-server`).
 
-## What it does
+## How it works
 
-| Area | Behaviour |
-|---|---|
-| Client | Confidential client only (`client_secret_basic` / `client_secret_post`); refuses to start without credentials. Secrets come from the environment or files, never from the config file, and are redacted in logs. |
-| Authorization request | Authorization code + PKCE (S256 only), opaque 256-bit `state`, OIDC `nonce`, RFC 8707 `resource`. Secrets of the flow are kept in a server-side, encrypted, single-use **login transaction** referenced by a `__Host-Http-baffao-tx` cookie (`SameSite=Lax`, 10 min). |
-| Callback | Constant-time `state` check, RFC 9207 `iss` check (mix-up defense), AS error handling, code exchange, ID Token validation (JWKS, asymmetric algorithms only, `iss`/`aud`/`azp`/`exp`/`iat`/`nonce`/`at_hash`/`c_hash`), optional UserInfo. A new session ID is issued on every login. |
-| Authorization server | Configured by `issuer`; endpoints are discovered (RFC 8414 / OIDC Discovery) and validated (exact issuer, HTTPS, PKCE S256). |
-| Session | `__Host-Http-baffao-session` cookie (`Secure`, `HttpOnly`, `SameSite=Strict`, `Path=/`). Server-side storage (memory, Redis or PostgreSQL) encrypted with XChaCha20-Poly1305 and key rotation, or an encrypted client-side cookie mode. Session lifetime is capped by the refresh token lifetime and never extended. |
-| Tokens | Exact-scope caching (a broader cached token is never reused), down-scoping via refresh, refresh slightly before expiry, single-flight refresh across instances, refresh token rotation, session invalidated on `invalid_grant`. |
-| CSRF | A static custom header (`X-Baffao-CSRF: 1`) is required on **every** request to the session, token, logout and proxy endpoints, plus strict CORS, `Sec-Fetch-Site` and `Origin` checks. A session-bound token mode is available as an alternative. |
-| Proxy (BFF) | Explicit routes (`prefix` → `upstream`, methods, scopes, resource); HTTPS upstreams; path traversal and encoded-separator rejection; no redirect following; header allow-lists (cookies are never forwarded); streamed, size-limited bodies; one refresh-and-retry on `401 invalid_token`. |
-| Session mode | Reverse proxy to one upstream application: `sub` and allow-listed claims as headers (inbound look-alikes are stripped), optional Ed25519 identity JWT (`exp` ≤ 60 s) with a JWKS endpoint, optional access token per route, login redirect for anonymous navigations. |
-| Logout | `POST` + CSRF; RFC 7009 revocation of the refresh and access tokens; optional OIDC RP-initiated logout and back-channel logout receiver. |
-| Hardening | Rate limiting per IP and session (trusted-proxy aware), body limits and timeouts, `Cache-Control: no-store` and `Referrer-Policy: no-referrer` on auth endpoints, CSP for served static files, stable error codes (no internal details), redacted request logging. |
-| Operations | JSON logs, Prometheus metrics on a separate listener, optional OTLP trace export, health check, graceful shutdown. |
+![Without Baffao, JavaScript in the browser holds the access and refresh tokens, so any script on the page can steal them. With Baffao, the browser only holds an HttpOnly cookie, and Baffao holds the tokens, talks to the authorization server and calls your APIs.](docs/images/architecture.svg)
 
-Security events (`login_succeeded`, `session_invalidated`, `csrf_rejected`, …) are emitted to pluggable sinks;
-the open-source distribution logs them at debug level and counts them in metrics.
+The browser holds a session cookie it cannot read, and calls your APIs through Baffao. Baffao runs the authorization
+code flow with PKCE, validates the ID Token, refreshes and revokes tokens, enforces CSRF and CORS rules, and forwards
+requests to the APIs you allow-listed. See [How it works](https://www.cerberauth.com/docs/baffao/how-it-works/) for
+every flow, and [Choose a pattern](https://www.cerberauth.com/docs/baffao/choose-a-pattern/) to pick a mode.
 
 ## Quick start
 
@@ -44,11 +34,8 @@ export BAFFAO_ENCRYPTION_KEYS="k1:$(openssl rand -base64 32)"   # or BAFFAO_ENCR
 ./target/release/baffao-server --config config/default.json serve
 ```
 
-See [docs/configuration.md](docs/configuration.md) for every option, [examples/hydra-example](examples/hydra-example)
-for a local setup with Ory Hydra, and [docs/authorization-server-checklist.md](docs/authorization-server-checklist.md)
-for the authorization server side.
-
-### Frontend usage (BFF)
+Register Baffao at your authorization server as a confidential client with the exact redirect URI
+`https://<your-origin>/baffao/auth/callback`. Then call it from your frontend, which must be served from the same origin:
 
 ```js
 const csrf = { 'X-Baffao-CSRF': '1' };
@@ -65,42 +52,33 @@ const { logout_url } = await fetch('/baffao/auth/logout', { method: 'POST', head
 location.href = logout_url;
 ```
 
-Serve the frontend from the same origin as Baffao (`static_files` or a reverse proxy). If it runs on another
-origin, list it in `cors.allowed_origins` and use `credentials: 'include'`.
+The [getting started guide](https://www.cerberauth.com/docs/baffao/getting-started/) walks through every step.
+[examples/hydra-example](examples/hydra-example) runs a local setup with Ory Hydra.
 
-## Using the libraries
+## Documentation
 
-```rust
-use baffao_backend::{BackendBuilder, BackendConfig};
-use baffao_backend::baffao_core::secret::SecretString;
+The documentation is published at [cerberauth.com/docs/baffao](https://www.cerberauth.com/docs/baffao/) and lives in
+[cerberauth/docs](https://github.com/cerberauth/docs).
 
-let config: BackendConfig = serde_json::from_str(&json)?;
-let (backend, warnings) = BackendBuilder::new(config)
-    .client_secret(SecretString::from(secret))
-    .build()          // validates the config and discovers the authorization server
-    .await?;
-let app: axum::Router = backend.router();
-```
+- [Getting started](https://www.cerberauth.com/docs/baffao/getting-started/)
+- [How it works](https://www.cerberauth.com/docs/baffao/how-it-works/)
+- [Choose a pattern](https://www.cerberauth.com/docs/baffao/choose-a-pattern/)
+- [Configuration reference](https://www.cerberauth.com/docs/baffao/configuration/)
 
-`BackendBuilder` also accepts:
+### Security documentation
 
-| Extension point | Trait |
-|---|---|
-| Client authentication | `baffao_core::client_auth::ClientAuthenticator` |
-| Token endpoint request customization | `baffao_core::hooks::TokenRequestCustomizer` |
-| Signing of proxied requests | `baffao_core::hooks::OutboundRequestSigner` |
-| Security event sinks | `baffao_core::events::AuditSink` |
-| Request policies (allow/deny before routing) | `baffao_core::policy::RequestPolicy` |
-| Storage | `baffao_core::store::KvStore` |
-| Additional login methods | `baffao_backend::LoginMethod` |
-
-`baffao-core` contains no web framework and no runtime-specific code, so it also compiles to `wasm32-unknown-unknown`.
+- [Threat model and deployment guidance](https://www.cerberauth.com/docs/baffao/threat-model/)
+- [RFC 10017 conformance](docs/rfc10017-conformance.md) (kept in this repository: tests check it against the code)
+- [Authorization server configuration checklist](https://www.cerberauth.com/docs/baffao/authorization-server-checklist/)
+- [Comparison with other session, BFF and proxy approaches](https://www.cerberauth.com/docs/baffao/comparison/)
+- [Security policy and vulnerability reporting](SECURITY.md)
 
 ## Project structure
 
 - **baffao-core**: platform-agnostic OAuth/OIDC client, metadata discovery, ID Token validation, sessions and
-  login transactions, encryption, CSRF, proxy route validation, rate limiting, extension traits.
-- **baffao-backend**: axum implementation of both patterns.
+  login transactions, encryption, CSRF, proxy route validation, rate limiting, extension traits. It contains no web
+  framework and no runtime-specific code, so it also compiles to `wasm32-unknown-unknown`.
+- **baffao-backend**: axum implementation of the three patterns.
 - **baffao-server**: configuration loading, storage selection (and `migrate` for PostgreSQL), telemetry, binary.
 
 ## Telemetry
@@ -115,19 +93,10 @@ The `baffao-server` binaries published by CerberAuth (the Docker image) collect 
 
 Builds from source and the `baffao-*` crates send nothing, as does `healthcheck`. You can opt out by passing the `--sqa-opt-out` flag, or by setting `DO_NOT_TRACK=1` (or `ARGVIO_DISABLED=1`).
 
-## Security documentation
-
-- [Threat model and deployment guidance](docs/threat-model.md)
-- [RFC 10017 conformance checklist](docs/rfc10017-conformance.md)
-- [Authorization server configuration checklist](docs/authorization-server-checklist.md)
-- [Security policy and vulnerability reporting](SECURITY.md)
-- [Comparison with other session, BFF and proxy approaches](docs/comparison.md)
-
 ## Baffao Enterprise
 
 Sender-constrained tokens (DPoP), CIBA, `private_key_jwt` / mTLS / PAR / JAR, security policies (IP access rules,
-audit logging, anomaly detection) and WebAssembly bindings are available in Baffao Enterprise, built on the
-extension points above.
+audit logging, anomaly detection) and WebAssembly bindings are available in Baffao Enterprise.
 
 ## License
 

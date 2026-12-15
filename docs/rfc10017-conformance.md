@@ -10,10 +10,10 @@ Backend), plus the related implementation guidance of §6.1.2, §6.2.2 and §9. 
 - **Implemented**: enforced by Baffao, cannot be turned off outside `dev_mode`.
 - **Configurable**: the secure behaviour is the default; a configuration key can relax it (with a startup warning
   where it matters).
-- **Deployer responsibility**: outside what a BFF can enforce; see [the threat model](threat-model.md).
+- **Deployer responsibility**: outside what a BFF can enforce; see [the threat model](https://www.cerberauth.com/docs/baffao/threat-model/).
 - **Not implemented**: not part of the open-source distribution.
 
-**Config** lists configuration keys (see [configuration.md](configuration.md)) and environment variables.
+**Config** lists configuration keys (see [configuration reference](https://www.cerberauth.com/docs/baffao/configuration/)) and environment variables.
 **Test** lists the tests that cover the row, as `file::function`. `cargo test -p baffao-server` fails when a
 referenced configuration key or test no longer exists, or when an implemented or configurable row has no test.
 
@@ -85,4 +85,4 @@ or token-mediating backend, Baffao included:
   protected like any confidential client.
 - **Authorization server and resource server settings**: refresh token rotation or sender-constraining, token
   lifetimes, framing protection of the login pages and per-user rate limiting are configured outside Baffao (see
-  the [authorization server checklist](authorization-server-checklist.md)).
+  the [authorization server checklist](https://www.cerberauth.com/docs/baffao/authorization-server-checklist/)).
