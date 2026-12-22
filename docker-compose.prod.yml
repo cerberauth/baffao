@@ -43,7 +43,7 @@ services:
       - baffao-network
 
   redis:
-    image: redis:7-alpine
+    image: redis:8-alpine
     command: ["sh", "-c", "redis-server --requirepass \"$$(cat /run/secrets/redis_password)\" --appendonly yes"]
     secrets:
       - redis_password
