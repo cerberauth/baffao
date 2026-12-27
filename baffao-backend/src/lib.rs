@@ -24,6 +24,7 @@
 | `POST /auth/logout` | Revokes tokens, deletes the session, returns the logout URL (CSRF header required) |
 | `POST /auth/backchannel-logout` | OIDC back-channel logout receiver (optional) |
 | `ANY /api/{route}/…` | BFF only: proxy to allow-listed upstreams (CSRF header required) |
+| `GET /.well-known/baffao.js` | JavaScript client for the frontend, configured like the server |
 | `GET /jwks.json` | Session mode with an identity JWT: public keys of the identity JWT |
 | `ANY` outside `base_path` | Session mode: reverse proxy to the upstream application, with the user identity |
 | `GET /healthz` | Liveness |

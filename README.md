@@ -38,23 +38,26 @@ Register Baffao at your authorization server as a confidential client with the e
 `https://<your-origin>/baffao/auth/callback`. Then call it from your frontend, which must be served from the same origin:
 
 ```js
-const csrf = { 'X-Baffao-CSRF': '1' };
+// Served by Baffao and configured like the server, from a <script type="module">.
+import { baffao } from '/baffao/.well-known/baffao.js';
 
 // Session state (claims are limited to oauth.session_claims).
-const session = await fetch('/baffao/auth/check', { headers: csrf }).then(r => r.json());
-if (!session.authenticated) location.href = '/baffao/auth/login?return_to=' + encodeURIComponent(location.pathname);
+const session = await baffao.checkSession();
+if (!session.authenticated) baffao.login(location.pathname);
 
 // API calls go through the proxy; the browser never sees a token.
-const orders = await fetch('/baffao/api/orders/42', { headers: csrf }).then(r => r.json());
+const order = await baffao.fetch('/orders/42').then(r => r.json());
 
 // Logout.
-const { logout_url } = await fetch('/baffao/auth/logout', { method: 'POST', headers: csrf }).then(r => r.json());
-location.href = logout_url;
+await baffao.logout();
 ```
 
-The static header is the recommended CSRF defense. With `csrf.mode: "double_submit"`, send the value of the
-`__Host-baffao-csrf` cookie in that header instead. The cookie is signed for the session, set at login and renewed by
-`/baffao/auth/check`, which accepts any non-empty header value.
+The client sends the CSRF header of the configured `csrf.mode` with every request. The same client is published on npm
+as [`@cerberauth/baffao`](baffao-backend/js), with TypeScript types, for frontends built with a bundler.
+
+Without the client, send the `X-Baffao-CSRF: 1` header yourself. This static header is the recommended CSRF defense.
+With `csrf.mode: "double_submit"`, send the value of the `__Host-baffao-csrf` cookie in that header instead. The cookie
+is signed for the session, set at login and renewed by `/baffao/auth/check`, which accepts any non-empty header value.
 
 The [getting started guide](https://www.cerberauth.com/docs/baffao/getting-started/) walks through every step.
 [examples/hydra-example](examples/hydra-example) runs a local setup with Ory Hydra.
@@ -82,7 +85,7 @@ The documentation is published at [cerberauth.com/docs/baffao](https://www.cerbe
 - **baffao-core**: platform-agnostic OAuth/OIDC client, metadata discovery, ID Token validation, sessions and
   login transactions, encryption, CSRF, proxy route validation, rate limiting, extension traits. It contains no web
   framework and no runtime-specific code, so it also compiles to `wasm32-unknown-unknown`.
-- **baffao-backend**: axum implementation of the three patterns.
+- **baffao-backend**: axum implementation of the three patterns, and the JavaScript client (`js/`).
 - **baffao-server**: configuration loading, storage selection (and `migrate` for PostgreSQL), telemetry, binary.
 
 ## Telemetry
@@ -91,7 +94,7 @@ The `baffao-server` binaries published by CerberAuth (the Docker image) collect 
 
 - **Every command**: which command ran, the names (never the values) of the flags used, how it exited and how long it took, the version, OS and architecture, basic resource usage, how often a command was mistyped (never what you typed) and whether it crashed (never the crash message). Interactive runs also include a random install and session identifier; runs in CI are fully anonymous.
 - **`serve`, at start**: the pattern (`bff`, `tmb`, `session`), the storage backend, the session mode, how long the server took to start, and which optional features are enabled (static files, CORS, back-channel logout, identity JWT, Prometheus metrics, OTLP export, custom base path, dev mode). If it fails to start, a fixed reason (`config`, `secrets`, `storage`, `schema`, `listen`, …), never the error message.
-- **`serve`, while running**: requests counted by endpoint (`login`, `callback`, `check`, `logout`, `token`, `proxy`, …; anything else is `other`), HTTP method and status class, with their duration; failures by exact status code; and security events by kind (`login_succeeded`, `rate_limited`, …).
+- **`serve`, while running**: requests counted by endpoint (`login`, `callback`, `check`, `logout`, `token`, `proxy`, `client`, …; anything else is `other`), HTTP method and status class, with their duration; failures by exact status code; and security events by kind (`login_succeeded`, `rate_limited`, …).
 - **`serve`, as a long-running process**: it is reported as one, not as a command: a start, a heartbeat every 15 minutes with its uptime and memory and CPU use, and a stop with why it stopped (shutdown, error or crash). The settings it runs with (storage backend, pattern, session mode and the optional features above, each as a fixed value such as `postgres` or `on`), the number of requests in flight at each heartbeat, and the requests it serves by endpoint (`POST /auth/token`, never the path) with their duration.
 - **`serve`, at shutdown**: how long it ran and how many requests it served in total.
 

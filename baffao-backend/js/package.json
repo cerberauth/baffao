@@ -1,0 +1,32 @@
+{
+  "name": "@cerberauth/baffao",
+  "version": "0.1.0",
+  "description": "Browser client for Baffao, the OAuth 2.0 Backend For Frontend",
+  "author": "cerberauth",
+  "license": "MIT OR Apache-2.0",
+  "type": "module",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/cerberauth/baffao.git",
+    "directory": "baffao-backend/js"
+  },
+  "homepage": "https://www.cerberauth.com/docs/baffao/",
+  "bugs": {
+    "url": "https://github.com/cerberauth/baffao/issues"
+  },
+  "keywords": ["oauth", "oidc", "bff", "authentication", "session"],
+  "exports": {
+    ".": {
+      "types": "./baffao.d.ts",
+      "default": "./baffao.js"
+    }
+  },
+  "files": ["baffao.js", "baffao.d.ts"],
+  "sideEffects": false,
+  "scripts": {
+    "test": "node --test"
+  },
+  "publishConfig": {
+    "access": "public"
+  }
+}
