@@ -10,11 +10,14 @@
 //! Alternative ([`CsrfMode::Token`]): the header carries a session-bound token
 //! (HMAC of the session identifier) obtained from the session endpoint, reusable for the
 //! whole session lifetime and compared in constant time.
+//!
+//! Alternative ([`CsrfMode::DoubleSubmit`]): signed double-submit cookie. A session-bound
+//! signed token is set in a cookie readable by JavaScript, and the header must repeat it.
 
 use http::{HeaderMap, HeaderName, Method};
 use serde::Deserialize;
 
-use crate::crypto::{b64url_encode, constant_time_eq, hmac_sha256};
+use crate::crypto::{b64url_encode, constant_time_eq, hmac_sha256, random_token};
 
 /// CSRF mechanism.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize)]
@@ -25,6 +28,9 @@ pub enum CsrfMode {
     Header,
     /// Session-bound token in the custom header.
     Token,
+    /// Signed double-submit cookie: the custom header repeats the session-bound signed token
+    /// set in a cookie.
+    DoubleSubmit,
 }
 
 /// Reason a request was rejected.
@@ -38,6 +44,8 @@ pub enum CsrfViolation {
     CrossSite,
     /// `Origin` not allowed.
     OriginMismatch,
+    /// Double-submit cookie missing, or not signed for the session.
+    InvalidCookie,
 }
 
 impl std::fmt::Display for CsrfViolation {
@@ -47,6 +55,7 @@ impl std::fmt::Display for CsrfViolation {
             CsrfViolation::InvalidHeader => "invalid CSRF header",
             CsrfViolation::CrossSite => "cross-site request",
             CsrfViolation::OriginMismatch => "origin not allowed",
+            CsrfViolation::InvalidCookie => "missing or invalid CSRF cookie",
         })
     }
 }
@@ -99,7 +108,8 @@ impl CsrfPolicy {
     ///
     /// `expected_token` is the session-bound token in [`CsrfMode::Token`] when the request
     /// has a session and the endpoint requires the token; otherwise only the presence of
-    /// the header is checked in that mode.
+    /// the header is checked in that mode. In [`CsrfMode::DoubleSubmit`], requests with a
+    /// session go through [`CsrfPolicy::check_double_submit`] instead.
     pub fn check(
         &self,
         method: &Method,
@@ -132,8 +142,10 @@ impl CsrfPolicy {
         }
         let ok = match (self.mode, expected_token) {
             (CsrfMode::Header, _) => constant_time_eq(value.as_bytes(), self.header_value.as_bytes()),
-            (CsrfMode::Token, Some(token)) => constant_time_eq(value.as_bytes(), token.as_bytes()),
-            (CsrfMode::Token, None) => true,
+            (CsrfMode::Token | CsrfMode::DoubleSubmit, Some(token)) => {
+                constant_time_eq(value.as_bytes(), token.as_bytes())
+            }
+            (CsrfMode::Token | CsrfMode::DoubleSubmit, None) => true,
         };
         if ok {
             Ok(())
@@ -141,11 +153,46 @@ impl CsrfPolicy {
             Err(CsrfViolation::InvalidHeader)
         }
     }
+
+    /// [`CsrfPolicy::check`] for a request with a session in [`CsrfMode::DoubleSubmit`]: the
+    /// header must repeat the `cookie` value, and that value must be signed for the session.
+    pub fn check_double_submit(
+        &self,
+        method: &Method,
+        headers: &HeaderMap,
+        cookie: Option<&str>,
+        key: &[u8],
+        session_id: &str,
+    ) -> Result<(), CsrfViolation> {
+        self.check(method, headers, cookie)?;
+        match cookie {
+            Some(token) if verify_signed_token(key, session_id, token) => Ok(()),
+            _ => Err(CsrfViolation::InvalidCookie),
+        }
+    }
 }
 
 /// Session-bound CSRF token: `base64url(HMAC-SHA-256(key, "csrf|" + session_id))`.
 pub fn session_token(key: &[u8], session_id: &str) -> String {
     b64url_encode(&hmac_sha256(key, format!("csrf|{session_id}").as_bytes()))
+}
+
+fn signature(key: &[u8], session_id: &str, random: &str) -> String {
+    b64url_encode(&hmac_sha256(key, format!("csrf-double-submit|{session_id}|{random}").as_bytes()))
+}
+
+/// New double-submit token: `<signature>.<random>`, where the signature is
+/// `base64url(HMAC-SHA-256(key, "csrf-double-submit|" + session_id + "|" + random))`.
+pub fn signed_token(key: &[u8], session_id: &str) -> String {
+    let random = random_token(32);
+    format!("{}.{random}", signature(key, session_id, &random))
+}
+
+/// Whether `token` was issued by [`signed_token`] for this session.
+pub fn verify_signed_token(key: &[u8], session_id: &str, token: &str) -> bool {
+    token
+        .split_once('.')
+        .is_some_and(|(sig, random)| constant_time_eq(sig.as_bytes(), signature(key, session_id, random).as_bytes()))
 }
 
 #[cfg(test)]
@@ -207,6 +254,43 @@ mod tests {
         assert!(p.check(&Method::POST, &h, Some(&token)).is_ok());
         let other = session_token(b"key", "other-session");
         assert_eq!(p.check(&Method::POST, &h, Some(&other)), Err(CsrfViolation::InvalidHeader));
+    }
+
+    #[test]
+    fn double_submit_mode() {
+        let p = policy(CsrfMode::DoubleSubmit);
+        let check = |header: &str, cookie: Option<&str>| {
+            p.check_double_submit(&Method::POST, &headers(&[("x-baffao-csrf", header)]), cookie, b"key", "session-id")
+        };
+        let token = signed_token(b"key", "session-id");
+        assert_ne!(token, signed_token(b"key", "session-id"), "tokens are random");
+        assert!(check(&token, Some(&token)).is_ok());
+
+        // The header must repeat the cookie, even when both are valid for the session.
+        assert_eq!(check("1", Some(&token)), Err(CsrfViolation::InvalidHeader));
+        let second = signed_token(b"key", "session-id");
+        assert_eq!(check(&second, Some(&token)), Err(CsrfViolation::InvalidHeader));
+        // The cookie is required.
+        assert_eq!(check(&token, None), Err(CsrfViolation::InvalidCookie));
+        // Matching values are not enough: an injected cookie is not signed for the session.
+        let random = token.split_once('.').unwrap().1;
+        for forged in [
+            "forged".to_owned(),
+            ".".to_owned(),
+            format!(".{random}"),
+            format!("{token}x"),
+            session_token(b"key", "session-id"),
+            signed_token(b"key", "other-session"),
+            signed_token(b"other-key", "session-id"),
+        ] {
+            assert_eq!(check(&forged, Some(&forged)), Err(CsrfViolation::InvalidCookie), "{forged}");
+        }
+        // The other checks still apply.
+        let h = headers(&[("x-baffao-csrf", &token), ("sec-fetch-site", "cross-site")]);
+        assert_eq!(
+            p.check_double_submit(&Method::GET, &h, Some(&token), b"key", "session-id"),
+            Err(CsrfViolation::CrossSite)
+        );
     }
 
     #[test]

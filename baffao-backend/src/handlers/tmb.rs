@@ -85,7 +85,7 @@ pub(crate) async fn token(
         .await
     {
         Ok(o) => o,
-        Err(e @ Error::SessionExpired(_)) => return Err(ApiError::from(e).with_cookies(b.sessions().removal_cookies())),
+        Err(e @ Error::SessionExpired(_)) => return Err(ApiError::from(e).with_cookies(b.removal_cookies())),
         Err(e) => return Err(e.into()),
     };
     let token = outcome.token;
@@ -106,7 +106,7 @@ pub(crate) async fn token(
 
 fn stale_cookies(b: &Backend, headers: &HeaderMap) -> Vec<cookie::Cookie<'static>> {
     if b.sessions().has_cookie(headers) {
-        b.sessions().removal_cookies()
+        b.removal_cookies()
     } else {
         Vec::new()
     }

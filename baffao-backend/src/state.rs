@@ -4,9 +4,10 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::time::Duration;
 
-use axum::http::{HeaderMap, HeaderName, HeaderValue};
+use axum::http::{HeaderMap, HeaderName, HeaderValue, Method};
 use baffao_core::auth::{OAuthClient, TokenResponse};
-use baffao_core::csrf::{session_token, CsrfPolicy};
+use baffao_core::cookies::read_cookie;
+use baffao_core::csrf::{session_token, signed_token, verify_signed_token, CsrfMode, CsrfPolicy, CsrfViolation};
 use baffao_core::events::{AuditEvent, AuditSink, EventContext};
 use baffao_core::hooks::OutboundRequestSigner;
 use baffao_core::identity::{claim_header_name, encode_claim_value, IdentitySigner};
@@ -114,6 +115,44 @@ impl Backend {
     /// CSRF token bound to a session (token mode).
     pub fn csrf_token(&self, session: &Session) -> String {
         session_token(&self.inner.csrf_key[..], &session.id)
+    }
+
+    /// CSRF check of a request with a session in double-submit mode.
+    pub(crate) fn check_double_submit(
+        &self,
+        method: &Method,
+        headers: &HeaderMap,
+        session: &Session,
+    ) -> std::result::Result<(), CsrfViolation> {
+        let cookie = read_cookie(headers, &self.inner.config.csrf.cookie_name);
+        self.inner.csrf.check_double_submit(method, headers, cookie.as_deref(), &self.inner.csrf_key[..], &session.id)
+    }
+
+    /// Double-submit cookie to set for a session: none in the other CSRF modes, or when the
+    /// request already carries a valid one.
+    pub(crate) fn csrf_cookie(&self, session: &Session, request_headers: &HeaderMap) -> Option<Cookie<'static>> {
+        let cfg = &self.inner.config;
+        if cfg.csrf.mode != CsrfMode::DoubleSubmit {
+            return None;
+        }
+        let key = &self.inner.csrf_key[..];
+        let settings = cfg.csrf_cookie();
+        if read_cookie(request_headers, &settings.name).is_some_and(|t| verify_signed_token(key, &session.id, &t)) {
+            return None;
+        }
+        Some(settings.build(signed_token(key, &session.id), Some(session.ttl().as_secs() as i64)))
+    }
+
+    /// Removal cookies of the session, and of the double-submit token in that CSRF mode.
+    pub fn removal_cookies(&self) -> Vec<Cookie<'static>> {
+        let mut cookies = self.inner.sessions.removal_cookies();
+        cookies.extend(self.csrf_removal_cookie());
+        cookies
+    }
+
+    fn csrf_removal_cookie(&self) -> Option<Cookie<'static>> {
+        let cfg = &self.inner.config;
+        (cfg.csrf.mode == CsrfMode::DoubleSubmit).then(|| cfg.csrf_cookie().removal())
     }
 
     /// Applies a rate limit for the client IP and (when present) the session.
@@ -243,7 +282,8 @@ impl Backend {
         if let Some(old) = self.inner.sessions.load(request_headers).await? {
             self.inner.sessions.delete(&old).await?;
         }
-        let cookies = self.inner.sessions.save(&session).await?;
+        let mut cookies = self.inner.sessions.save(&session).await?;
+        cookies.extend(self.csrf_cookie(&session, request_headers));
         if let Some(index) = &self.inner.index {
             let ttl = session.ttl();
             if let Some(sid) = &session.sid {
@@ -311,7 +351,9 @@ impl Backend {
                 }
             }
         }
-        self.inner.sessions.delete(session).await
+        let mut cookies = self.inner.sessions.delete(session).await?;
+        cookies.extend(self.csrf_removal_cookie());
+        Ok(cookies)
     }
 
     /// Invalidates the sessions linked to an OP session id or subject (back-channel logout).

@@ -131,6 +131,68 @@ async fn csrf_token_mode() {
 }
 
 #[tokio::test]
+async fn csrf_double_submit_mode() {
+    const COOKIE: &str = "__Host-baffao-csrf";
+    for session_mode in ["server", "cookie"] {
+        let (mock, _rs, mut config) = setup().await;
+        config["csrf"] = json!({"mode": "double_submit"});
+        config["session"] = json!({"mode": session_mode});
+        let backend = build(config).await;
+        let mut c = Client::new(&backend);
+
+        // The cookie is issued at login, readable by JavaScript.
+        let r = c.login(&mock).await;
+        let set = r
+            .headers
+            .get_all("set-cookie")
+            .iter()
+            .map(|v| v.to_str().unwrap())
+            .find(|v| v.starts_with(COOKIE))
+            .unwrap()
+            .to_owned();
+        assert!(!set.contains("HttpOnly"), "{set}");
+        assert!(set.contains("Secure") && set.contains("SameSite=Strict") && set.contains("Path=/"), "{set}");
+        let token = c.jar.0[COOKIE].clone();
+
+        // The header must repeat the cookie, on every method; the token is reusable.
+        let uri = "/baffao/api/orders/1";
+        for _ in 0..2 {
+            let r = c.send(Method::GET, uri, &[("x-baffao-csrf", &token)], None).await;
+            assert_eq!(r.status, StatusCode::OK, "{}", r.text);
+        }
+        for headers in [&[][..], &[CSRF][..]] {
+            let r = c.send(Method::GET, uri, headers, None).await;
+            assert_eq!(r.status, StatusCode::FORBIDDEN);
+            assert_eq!(r.body["error"], "csrf_violation");
+        }
+
+        // An injected cookie matching the header is refused, even signed for another session.
+        let mut other = Client::new(&backend);
+        other.login(&mock).await;
+        for forged in ["forged".to_owned(), other.jar.0[COOKIE].clone()] {
+            c.jar.0.insert(COOKIE.into(), forged.clone());
+            let r = c.send(Method::GET, uri, &[("x-baffao-csrf", &forged)], None).await;
+            assert_eq!(r.status, StatusCode::FORBIDDEN, "{forged}");
+        }
+
+        // The check endpoint replaces an invalid cookie, and keeps a valid one.
+        let r = c.get("/baffao/auth/check").await;
+        assert_eq!(r.body["authenticated"], true);
+        assert!(r.body.get("csrf_token").is_none());
+        let token = c.jar.0[COOKIE].clone();
+        assert!(c.get("/baffao/auth/check").await.headers.get("set-cookie").is_none());
+        let r = c.send(Method::GET, uri, &[("x-baffao-csrf", &token)], None).await;
+        assert_eq!(r.status, StatusCode::OK, "{}", r.text);
+
+        // Logout requires the token and removes the cookie.
+        let logout = "/baffao/auth/logout";
+        assert_eq!(c.send(Method::POST, logout, &[CSRF], None).await.status, StatusCode::FORBIDDEN);
+        assert_eq!(c.send(Method::POST, logout, &[("x-baffao-csrf", &token)], None).await.status, StatusCode::OK);
+        assert!(!c.jar.0.contains_key(COOKIE) && c.jar.session().is_none());
+    }
+}
+
+#[tokio::test]
 async fn cors_preflight() {
     let (_mock, _rs, mut config) = setup().await;
     config["cors"] = json!({"allowed_origins": ["https://spa.test"]});
@@ -676,6 +738,21 @@ async fn health_and_security_headers() {
 }
 
 // ---- Session-only mode (RFC 10017 §7.1) -------------------------------------------------
+
+#[tokio::test]
+async fn session_mode_keeps_the_double_submit_cookie() {
+    let mock = MockAs::start().await;
+    let app = MockApp::start().await;
+    let mut config = session_config(&mock, &app);
+    config["csrf"] = json!({"mode": "double_submit"});
+    let backend = build(config).await;
+    let mut c = Client::new(&backend);
+    c.login(&mock).await;
+    assert!(c.jar.0.contains_key("__Host-baffao-csrf"));
+    c.jar.0.insert("app_session".into(), "42".into());
+    let r = c.send(Method::GET, "/dashboard", &[], None).await;
+    assert_eq!(r.body["headers"]["cookie"], "app_session=42", "the CSRF cookie is not forwarded");
+}
 
 fn session_config(mock: &MockAs, app: &MockApp) -> Value {
     json!({

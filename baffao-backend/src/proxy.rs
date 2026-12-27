@@ -70,7 +70,7 @@ pub(crate) async fn proxy(
     let cfg = &b.config().proxy;
     let (parts, body) = req.into_parts();
     let Some(mut session) = current_session(&b, loaded, &parts.headers).await? else {
-        let cookies = if b.sessions().has_cookie(&parts.headers) { b.sessions().removal_cookies() } else { Vec::new() };
+        let cookies = if b.sessions().has_cookie(&parts.headers) { b.removal_cookies() } else { Vec::new() };
         return Err(ApiError::from(Error::Unauthenticated).with_cookies(cookies));
     };
     b.rate_limit("proxy", b.config().rate_limit.proxy, ip, Some(&session)).await?;
@@ -86,7 +86,7 @@ pub(crate) async fn proxy(
     let token_req = TokenRequest { scope: route.scope.as_ref(), resource: route.resource.as_deref(), rejected: None };
     let mut outcome = match b.access_token(&mut session, token_req, &ctx).await {
         Ok(o) => o,
-        Err(e @ Error::SessionExpired(_)) => return Err(ApiError::from(e).with_cookies(b.sessions().removal_cookies())),
+        Err(e @ Error::SessionExpired(_)) => return Err(ApiError::from(e).with_cookies(b.removal_cookies())),
         Err(e) => return Err(e.into()),
     };
     let mut cookies = std::mem::take(&mut outcome.cookies);
@@ -100,9 +100,7 @@ pub(crate) async fn proxy(
                 cookies.extend(o.cookies);
                 upstream = send(&b, &parts.method, &url, &parts.headers, &body, &o.token, ip).await;
             }
-            Err(e @ Error::SessionExpired(_)) => {
-                return Err(ApiError::from(e).with_cookies(b.sessions().removal_cookies()))
-            }
+            Err(e @ Error::SessionExpired(_)) => return Err(ApiError::from(e).with_cookies(b.removal_cookies())),
             Err(e) => return Err(e.into()),
         }
     }

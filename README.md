@@ -52,6 +52,10 @@ const { logout_url } = await fetch('/baffao/auth/logout', { method: 'POST', head
 location.href = logout_url;
 ```
 
+The static header is the recommended CSRF defense. With `csrf.mode: "double_submit"`, send the value of the
+`__Host-baffao-csrf` cookie in that header instead. The cookie is signed for the session, set at login and renewed by
+`/baffao/auth/check`, which accepts any non-empty header value.
+
 The [getting started guide](https://www.cerberauth.com/docs/baffao/getting-started/) walks through every step.
 [examples/hydra-example](examples/hydra-example) runs a local setup with Ory Hydra.
 

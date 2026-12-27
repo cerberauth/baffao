@@ -12,6 +12,10 @@ pub const DEFAULT_SESSION_COOKIE: &str = "__Host-Http-baffao-session";
 /// Default login transaction cookie name.
 pub const DEFAULT_TRANSACTION_COOKIE: &str = "__Host-Http-baffao-tx";
 
+/// Default double-submit CSRF cookie name. It is read by JavaScript, which the
+/// `__Host-Http-` prefix forbids.
+pub const DEFAULT_CSRF_COOKIE: &str = "__Host-baffao-csrf";
+
 /// `SameSite` attribute.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "lowercase")]
