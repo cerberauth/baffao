@@ -6,6 +6,7 @@ use axum::extract::{Request, State};
 use axum::http::{header, HeaderMap, HeaderName, HeaderValue, Method, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::Json;
+use baffao_core::csrf::CsrfMode;
 use baffao_core::events::AuditEvent;
 use baffao_core::proxy::validate_path;
 use baffao_core::token::ScopeSet;
@@ -33,8 +34,10 @@ fn listed(list: &[String], name: &HeaderName) -> bool {
 
 /// Names of the cookies that belong to Baffao (never forwarded, never set by the upstream).
 fn is_baffao_cookie(b: &Backend, name: &str) -> bool {
-    let s = &b.config().session;
+    let cfg = b.config();
+    let s = &cfg.session;
     name == s.transaction_cookie_name
+        || (cfg.csrf.mode == CsrfMode::DoubleSubmit && name == cfg.csrf.cookie_name)
         || name == s.cookie_name
         || name.strip_prefix(&format!("{}.", s.cookie_name)).is_some_and(|n| n.bytes().all(|c| c.is_ascii_digit()))
 }
@@ -83,7 +86,7 @@ fn is_navigation(method: &Method, headers: &HeaderMap) -> bool {
 /// Anonymous request to a protected path: navigations are redirected to the login
 /// endpoint (coming back to the same page), other requests get `401`.
 fn unauthenticated(b: &Backend, method: &Method, headers: &HeaderMap, path_and_query: &str) -> Response {
-    let cookies = if b.sessions().has_cookie(headers) { b.sessions().removal_cookies() } else { Vec::new() };
+    let cookies = if b.sessions().has_cookie(headers) { b.removal_cookies() } else { Vec::new() };
     if !is_navigation(method, headers) {
         return ApiError::from(Error::Unauthenticated).with_cookies(cookies).into_response();
     }
@@ -150,7 +153,7 @@ async fn proxy_inner(b: &Backend, ip: ClientIp, req: Request) -> ApiResult<Respo
                     headers.insert(header::AUTHORIZATION, auth);
                 }
                 Err(e @ Error::SessionExpired(_)) => {
-                    return Err(ApiError::from(e).with_cookies(b.sessions().removal_cookies()));
+                    return Err(ApiError::from(e).with_cookies(b.removal_cookies()));
                 }
                 Err(e) => return Err(e.into()),
             }

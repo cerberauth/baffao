@@ -121,10 +121,11 @@ pub(crate) async fn check(
             if b.config().csrf.mode == CsrfMode::Token {
                 body["csrf_token"] = b.csrf_token(&s).into();
             }
-            with_cookies(Json(body), &[])
+            let cookies: Vec<_> = b.csrf_cookie(&s, &headers).into_iter().collect();
+            with_cookies(Json(body), &cookies)
         }
         None => {
-            let cookies = if b.sessions().has_cookie(&headers) { b.sessions().removal_cookies() } else { Vec::new() };
+            let cookies = if b.sessions().has_cookie(&headers) { b.removal_cookies() } else { Vec::new() };
             with_cookies(Json(json!({ "authenticated": false })), &cookies)
         }
     })
@@ -155,7 +156,7 @@ pub(crate) async fn logout(
             b.emit(AuditEvent::Logout, &b.event_context(ip, Some(s))).await;
             cookies
         }
-        None => b.sessions().removal_cookies(),
+        None => b.removal_cookies(),
     };
     Ok(with_cookies(Json(json!({ "logout_url": logout_url })), &cookies))
 }

@@ -8,7 +8,9 @@ use std::collections::BTreeMap;
 
 use baffao_core::auth_server::EndpointOverrides;
 use baffao_core::client_auth::TokenEndpointAuthMethod;
-use baffao_core::cookies::{CookieSettings, SameSitePolicy, DEFAULT_SESSION_COOKIE, DEFAULT_TRANSACTION_COOKIE};
+use baffao_core::cookies::{
+    CookieSettings, SameSitePolicy, DEFAULT_CSRF_COOKIE, DEFAULT_SESSION_COOKIE, DEFAULT_TRANSACTION_COOKIE,
+};
 use baffao_core::csrf::CsrfMode;
 use baffao_core::login_params::{validate_claims_request, LoginParamsPolicy};
 use baffao_core::proxy::{ProxyRouteConfig, RouteTable};
@@ -280,6 +282,7 @@ impl SessionSettings {
 
 default_fn!(default_csrf_header, String, "x-baffao-csrf".into());
 default_fn!(default_csrf_value, String, "1".into());
+default_fn!(default_csrf_cookie, String, DEFAULT_CSRF_COOKIE.into());
 
 /// CSRF settings.
 #[derive(Debug, Clone, Deserialize)]
@@ -294,6 +297,9 @@ pub struct CsrfSettings {
     /// Mechanism.
     #[serde(default)]
     pub mode: CsrfMode,
+    /// Name of the cookie carrying the signed token (double-submit mode).
+    #[serde(default = "default_csrf_cookie")]
+    pub cookie_name: String,
     /// Reject `Sec-Fetch-Site: cross-site`.
     #[serde(default = "default_true")]
     pub reject_cross_site: bool,
@@ -813,6 +819,19 @@ impl BackendConfig {
         self.oauth.redirect_uri.origin().ascii_serialization()
     }
 
+    /// Double-submit CSRF cookie attributes. Not `HttpOnly`: the application reads the
+    /// cookie to repeat its value in the header. Always host-only with `Path=/`, so that it
+    /// is readable from every page of the backend origin and from no other host.
+    pub fn csrf_cookie(&self) -> CookieSettings {
+        CookieSettings {
+            name: self.csrf.cookie_name.clone(),
+            http_only: false,
+            path: "/".into(),
+            domain: None,
+            ..self.session.session_cookie()
+        }
+    }
+
     /// Path of the callback endpoint.
     pub fn callback_path(&self) -> String {
         format!("{}/auth/callback", self.base_path)
@@ -969,6 +988,33 @@ impl BackendConfig {
         {
             return err("csrf.header_value must be a non-empty header value");
         }
+        if c.mode == CsrfMode::DoubleSubmit {
+            let name = &c.cookie_name;
+            if name.starts_with("__Host-Http-") || name.starts_with("__Http-") {
+                return err("csrf.cookie_name must not use an `Http-` prefix: the cookie is read by JavaScript");
+            }
+            if *name == s.transaction_cookie_name
+                || *name == s.cookie_name
+                || name.starts_with(&format!("{}.", s.cookie_name))
+            {
+                return err("csrf.cookie_name must differ from the session and transaction cookie names");
+            }
+            // Not `HttpOnly` by design. `Secure` and `SameSite` are those of the session cookie,
+            // whose warnings are already reported.
+            CookieSettings { http_only: true, ..self.csrf_cookie() }
+                .validate(dev, true)
+                .map_err(|e| ConfigError(e.to_string()))?;
+            if !name.starts_with("__Host-") {
+                warnings.push(format!("cookie {name}: consider the `__Host-` prefix"));
+            }
+            if !self.cors.allowed_origins.is_empty() {
+                warnings.push(
+                    "csrf.mode double_submit: JavaScript on another origin cannot read the CSRF cookie; \
+                     use the header or token mode with CORS"
+                        .into(),
+                );
+            }
+        }
 
         // CORS.
         for o in &self.cors.allowed_origins {
@@ -1121,6 +1167,41 @@ mod tests {
             v["proxy"][key] = serde_json::json!(["accept", header]);
             assert!(parse(v).validate().is_err(), "{key}: {header}");
         }
+    }
+
+    #[test]
+    fn csrf_double_submit_config() {
+        let mut v = base();
+        v["csrf"] = serde_json::json!({"mode": "double_submit"});
+        let c = parse(v.clone());
+        assert!(c.validate().unwrap().is_empty());
+        let cookie = c.csrf_cookie();
+        assert_eq!(cookie.name, "__Host-baffao-csrf");
+        assert!(cookie.secure && !cookie.http_only);
+        assert_eq!(cookie.same_site, SameSitePolicy::Strict);
+
+        for name in [
+            "",
+            "a b",
+            "__Host-Http-csrf",
+            "__Host-Http-baffao-session",
+            "__Host-Http-baffao-session.1",
+            "__Host-Http-baffao-tx",
+        ] {
+            let mut bad = v.clone();
+            bad["csrf"]["cookie_name"] = name.into();
+            assert!(parse(bad).validate().is_err(), "{name:?} must be rejected");
+        }
+        let mut bad = v.clone();
+        bad["session"] = serde_json::json!({"cookie_name": "sess"});
+        for name in ["sess", "sess.1"] {
+            bad["csrf"]["cookie_name"] = name.into();
+            assert!(parse(bad.clone()).validate().is_err(), "{name:?} must be rejected");
+        }
+
+        v["cors"] = serde_json::json!({"allowed_origins": ["https://spa.example"]});
+        let warnings = parse(v).validate().unwrap();
+        assert!(warnings.iter().any(|w| w.contains("double_submit")), "{warnings:?}");
     }
 
     #[test]
