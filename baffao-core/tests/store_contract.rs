@@ -15,11 +15,17 @@ fn test_prefix() -> String {
     format!("baffao-test:{}:", baffao_core::crypto::random_token(8))
 }
 
+/// Lifetime of the entries that must expire. The operations expecting such an entry to be
+/// alive have to reach the store within it, so keep it well above a slow database write.
+const SHORT_TTL: Duration = Duration::from_secs(1);
+/// Long enough for a `SHORT_TTL` entry to have expired.
+const PAST_SHORT_TTL: Duration = Duration::from_millis(1200);
+
 async fn contract(s: Arc<dyn KvStore>) {
     // TTL expiry: expired entries are never returned by any operation.
-    s.set("a", b"1".to_vec(), Duration::from_millis(200)).await.unwrap();
+    s.set("a", b"1".to_vec(), SHORT_TTL).await.unwrap();
     assert_eq!(s.get("a").await.unwrap().as_deref(), Some(&b"1"[..]));
-    tokio::time::sleep(Duration::from_millis(300)).await;
+    tokio::time::sleep(PAST_SHORT_TTL).await;
     assert!(s.get("a").await.unwrap().is_none(), "TTL expiry");
     assert!(s.take("a").await.unwrap().is_none(), "expired entries cannot be taken");
     assert!(!s.delete_if_equals("a", b"1").await.unwrap(), "expired entries cannot be deleted conditionally");
@@ -52,9 +58,9 @@ async fn contract(s: Arc<dyn KvStore>) {
     assert!(s.get("l").await.unwrap().is_none());
 
     // Counters keep the TTL of their first increment.
-    assert_eq!(s.increment("c", Duration::from_millis(300)).await.unwrap(), 1);
+    assert_eq!(s.increment("c", SHORT_TTL).await.unwrap(), 1);
     assert_eq!(s.increment("c", Duration::from_secs(10)).await.unwrap(), 2);
-    tokio::time::sleep(Duration::from_millis(400)).await;
+    tokio::time::sleep(PAST_SHORT_TTL).await;
     assert_eq!(s.increment("c", Duration::from_secs(10)).await.unwrap(), 1, "expired counters restart");
     s.delete("c").await.unwrap();
     assert_eq!(s.increment("c", Duration::from_secs(10)).await.unwrap(), 1);
