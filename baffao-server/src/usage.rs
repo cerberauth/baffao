@@ -134,7 +134,7 @@ impl Traits {
                 ("serve.static-files", backend.static_files.is_some()),
                 ("serve.cors", !backend.cors.allowed_origins.is_empty()),
                 ("serve.backchannel-logout", backend.oauth.backchannel_logout),
-                ("serve.identity-jwt", backend.upstream.as_ref().is_some_and(|u| u.identity_jwt.is_some())),
+                ("serve.identity-jwt", backend.identity_jwt().is_some()),
                 ("serve.prometheus-metrics", config.telemetry.metrics.enabled),
                 ("serve.otlp-export", config.telemetry.otlp.endpoint.is_some()),
             ],

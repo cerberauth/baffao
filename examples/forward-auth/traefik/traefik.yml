@@ -1,0 +1,8 @@
+# Access logs stay disabled: they would record the authorization code of the callback's query string.
+entryPoints:
+  web:
+    address: ":8080"
+
+providers:
+  file:
+    filename: /etc/traefik/dynamic.yml

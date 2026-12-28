@@ -23,7 +23,7 @@ use crate::error::{append_cookies, ApiError, ApiResult};
 use crate::state::Backend;
 use crate::tokens::TokenRequest;
 
-fn under(path: &str, prefix: &str) -> bool {
+pub(crate) fn under(path: &str, prefix: &str) -> bool {
     let prefix = prefix.trim_end_matches('/');
     prefix.is_empty() || path == prefix || path.starts_with(&format!("{prefix}/"))
 }
@@ -42,6 +42,21 @@ fn is_baffao_cookie(b: &Backend, name: &str) -> bool {
         || name.strip_prefix(&format!("{}.", s.cookie_name)).is_some_and(|n| n.bytes().all(|c| c.is_ascii_digit()))
 }
 
+/// The `Cookie` header of the application: the browser's cookies except Baffao's.
+pub(crate) fn app_cookies(b: &Backend, incoming: &HeaderMap) -> Option<HeaderValue> {
+    let cookies = incoming
+        .get_all(header::COOKIE)
+        .iter()
+        .filter_map(|v| v.to_str().ok())
+        .flat_map(|v| v.split(';'))
+        .map(str::trim)
+        .filter(|c| !c.is_empty())
+        .filter(|c| !is_baffao_cookie(b, c.split_once('=').map_or(*c, |(n, _)| n.trim())))
+        .collect::<Vec<_>>()
+        .join("; ");
+    HeaderValue::from_str(&cookies).ok().filter(|_| !cookies.is_empty())
+}
+
 /// Request headers sent upstream: the allow-list, minus credentials, hop-by-hop headers and
 /// anything that looks like an identity header (anti-spoofing).
 pub(crate) fn upstream_request_headers(b: &Backend, u: &UpstreamSettings, incoming: &HeaderMap) -> HeaderMap {
@@ -55,26 +70,14 @@ pub(crate) fn upstream_request_headers(b: &Backend, u: &UpstreamSettings, incomi
         }
     }
     if u.forward_cookies {
-        let cookies: Vec<String> = incoming
-            .get_all(header::COOKIE)
-            .iter()
-            .filter_map(|v| v.to_str().ok())
-            .flat_map(|v| v.split(';'))
-            .map(str::trim)
-            .filter(|c| !c.is_empty())
-            .filter(|c| !is_baffao_cookie(b, c.split_once('=').map_or(*c, |(n, _)| n.trim())))
-            .map(str::to_owned)
-            .collect();
-        if let Ok(v) = HeaderValue::from_str(&cookies.join("; ")) {
-            if !cookies.is_empty() {
-                headers.insert(header::COOKIE, v);
-            }
+        if let Some(v) = app_cookies(b, incoming) {
+            headers.insert(header::COOKIE, v);
         }
     }
     headers
 }
 
-fn is_navigation(method: &Method, headers: &HeaderMap) -> bool {
+pub(crate) fn is_navigation(method: &Method, headers: &HeaderMap) -> bool {
     if !matches!(*method, Method::GET | Method::HEAD) {
         return false;
     }

@@ -252,8 +252,12 @@ impl BackendBuilder {
         };
 
         let mut resources = o.resources.clone();
-        let upstream_resources =
-            config.upstream.iter().flat_map(|u| u.access_token_routes.iter().filter_map(|r| r.resource.as_ref()));
+        let upstream_resources = config
+            .upstream
+            .iter()
+            .flat_map(|u| &u.access_token_routes)
+            .chain(config.forward_auth.iter().flat_map(|f| &f.access_token_routes))
+            .filter_map(|r| r.resource.as_ref());
         for res in config.proxy.routes.iter().filter_map(|r| r.resource.as_ref()).chain(upstream_resources) {
             if !resources.contains(res) {
                 resources.push(res.clone());
@@ -342,8 +346,7 @@ impl BackendBuilder {
             }
         }
 
-        let jwt_enabled = config.mode == crate::config::Mode::Session
-            && config.upstream.as_ref().is_some_and(|u| u.identity_jwt.is_some());
+        let jwt_enabled = config.identity_jwt().is_some();
         let identity_signer = match (jwt_enabled, self.identity_signer) {
             (false, _) => None,
             (true, Some(s)) => Some(s),

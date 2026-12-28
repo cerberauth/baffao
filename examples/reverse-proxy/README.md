@@ -125,5 +125,5 @@ one application, which receives the user's identity instead of tokens. Send **ev
 
 ## Forward authentication
 
-Baffao has no endpoint for Nginx `auth_request` or Traefik `forwardAuth` yet: requests have to go through Baffao to be
-authenticated. See [#70](https://github.com/cerberauth/baffao/issues/70).
+To keep the proxy forwarding requests to your application itself, and only ask Baffao who the user is, see
+[forward authentication with Nginx or Traefik](../forward-auth).

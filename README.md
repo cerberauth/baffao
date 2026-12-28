@@ -65,8 +65,13 @@ mock OpenID Connect provider.
 
 ## Behind a reverse proxy
 
-[examples/reverse-proxy](examples/reverse-proxy) shows how to put Baffao behind the Nginx, Apache or Traefik you
-already run.
+Baffao runs behind the reverse proxy you already have, in one of two ways. See the
+[deployment guide](https://www.cerberauth.com/docs/baffao/deployment/).
+
+- [Proxy `/baffao/` to it](examples/reverse-proxy) with Nginx, Apache or Traefik.
+- [Forward authentication](examples/forward-auth) with Nginx `auth_request` or Traefik `forwardAuth`: the proxy keeps
+  forwarding requests to your application, and adds the identity and access token Baffao returns. Configure it with
+  `forward_auth`; it listens on `server.forward_auth_listen` (default `127.0.0.1:4180`), which must stay private.
 
 ## Documentation
 

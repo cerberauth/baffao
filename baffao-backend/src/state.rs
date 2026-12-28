@@ -91,6 +91,13 @@ impl Backend {
         crate::routes::router(self.clone())
     }
 
+    /// The router answering a reverse proxy's authentication subrequests, when `forward_auth`
+    /// is configured. Its responses carry access tokens: serve it on a separate listener that
+    /// only the proxy can reach, with the peer address as connect info.
+    pub fn forward_auth_router(&self) -> Option<axum::Router> {
+        crate::routes::forward_auth_router(self.clone())
+    }
+
     /// Emits a security event to every sink.
     pub async fn emit(&self, event: AuditEvent, context: &EventContext) {
         for sink in &self.inner.sinks {
@@ -244,17 +251,14 @@ impl Backend {
         }
         let exposed: Map<String, Value> =
             cfg.oauth.session_claims.iter().filter_map(|c| claims.get(c).map(|v| (c.clone(), v.clone()))).collect();
-        let identity: Option<Map<String, Value>> = match (&cfg.mode, &cfg.upstream) {
-            (Mode::Session, Some(u)) => Some(
-                u.identity_headers
-                    .claims
-                    .iter()
-                    .chain(u.identity_jwt.iter().flat_map(|j| j.claims.iter()))
-                    .filter_map(|c| claims.get(c).map(|v| (c.clone(), v.clone())))
-                    .collect(),
-            ),
-            _ => None,
-        };
+        let identity: Option<Map<String, Value>> = cfg.identity().map(|(headers, jwt)| {
+            headers
+                .claims
+                .iter()
+                .chain(jwt.iter().flat_map(|j| j.claims.iter()))
+                .filter_map(|c| claims.get(c).map(|v| (c.clone(), v.clone())))
+                .collect()
+        });
 
         let now = OffsetDateTime::now_utc();
         let max = now + time::Duration::seconds(cfg.session.max_lifetime_secs as i64);
@@ -297,12 +301,12 @@ impl Backend {
         Ok((session, cookies))
     }
 
-    /// Identity of a session for a session-mode upstream: `<prefix>sub` and the configured
-    /// claim headers, and the signed identity JWT when enabled. Empty outside session mode.
-    /// Also suitable for forward-auth responses.
+    /// Identity of a session for the application behind Baffao (session mode) or behind the
+    /// reverse proxy (forward authentication): `<prefix>sub` and the configured claim
+    /// headers, and the signed identity JWT when enabled. Empty otherwise.
     pub fn identity_headers(&self, session: &Session) -> Result<HeaderMap> {
         let mut headers = HeaderMap::new();
-        let Some(u) = self.inner.config.upstream.as_ref().filter(|_| self.inner.config.mode == Mode::Session) else {
+        let Some((h, jwt)) = self.inner.config.identity() else {
             return Ok(headers);
         };
         let Some(sub) = session.subject.as_deref() else { return Ok(headers) };
@@ -315,7 +319,6 @@ impl Backend {
             value.set_sensitive(true);
             Ok((name, value))
         };
-        let h = &u.identity_headers;
         if h.enabled {
             let (n, v) = header(claim_header_name(&h.prefix, "sub"), encode_claim_value(&Value::from(sub)))?;
             headers.insert(n, v);
@@ -326,11 +329,16 @@ impl Backend {
                 }
             }
         }
-        if let (Some(j), Some(signer)) = (&u.identity_jwt, &self.inner.identity_signer) {
+        if let (Some(j), Some(signer)) = (jwt, &self.inner.identity_signer) {
             let selected: Map<String, Value> =
                 j.claims.iter().filter_map(|c| claims.get(c).map(|v| (c.clone(), v.clone()))).collect();
             let issuer = self.inner.config.public_origin();
-            let token = signer.sign(&issuer, &u.identity_jwt_audience(), sub, j.lifetime_secs, &selected)?;
+            // Forward authentication has no upstream URL: validation requires an audience there.
+            let audience = match &self.inner.config.upstream {
+                Some(u) if self.inner.config.mode == Mode::Session => u.identity_jwt_audience(),
+                _ => j.audience.clone().unwrap_or_default(),
+            };
+            let token = signer.sign(&issuer, &audience, sub, j.lifetime_secs, &selected)?;
             let (n, v) = header(j.header.to_ascii_lowercase(), token)?;
             headers.insert(n, v);
         }

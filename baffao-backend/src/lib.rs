@@ -25,9 +25,13 @@
 | `POST /auth/backchannel-logout` | OIDC back-channel logout receiver (optional) |
 | `ANY /api/{route}/…` | BFF only: proxy to allow-listed upstreams (CSRF header required) |
 | `GET /.well-known/baffao.js` | JavaScript client for the frontend, configured like the server |
-| `GET /jwks.json` | Session mode with an identity JWT: public keys of the identity JWT |
+| `GET /jwks.json` | With an identity JWT (session mode or forward authentication): its public keys |
 | `ANY` outside `base_path` | Session mode: reverse proxy to the upstream application, with the user identity |
 | `GET /healthz` | Liveness |
+
+With `forward_auth`, a second router ([`Backend::forward_auth_router`]) answers the reverse proxy on
+`/forward-auth` (Traefik, Caddy) and `/auth-request` (Nginx). Its responses carry access tokens: serve it on a
+listener that browsers cannot reach.
 
 ## Extension points
 
@@ -42,6 +46,7 @@ mod builder;
 mod client_ip;
 pub mod config;
 mod error;
+mod forward_auth;
 mod handlers;
 mod login_method;
 mod middleware;

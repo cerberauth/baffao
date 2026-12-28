@@ -71,6 +71,10 @@ pub struct BackendConfig {
     /// Upstream application (session-only mode).
     #[serde(default)]
     pub upstream: Option<UpstreamSettings>,
+    /// Forward authentication for a reverse proxy (Nginx `auth_request`, Traefik
+    /// `forwardAuth`). Disabled when absent.
+    #[serde(default)]
+    pub forward_auth: Option<ForwardAuthSettings>,
     /// Rate limiting.
     #[serde(default)]
     pub rate_limit: RateLimitSettings,
@@ -608,6 +612,26 @@ impl UpstreamSettings {
     }
 }
 
+/// Forward authentication: the reverse proxy keeps forwarding the requests itself and asks
+/// Baffao, on a separate listener, whether each one has a session.
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ForwardAuthSettings {
+    /// Identity headers of the response.
+    #[serde(default)]
+    pub identity_headers: IdentityHeaderSettings,
+    /// Signed identity JWT of the response (disabled when absent); `audience` is required.
+    #[serde(default)]
+    pub identity_jwt: Option<IdentityJwtSettings>,
+    /// Paths of the original request that also get `Authorization: Bearer <access token>`.
+    #[serde(default)]
+    pub access_token_routes: Vec<AccessTokenRoute>,
+    /// Return the browser's cookies, except Baffao's, in a `Cookie` response header for the
+    /// proxy to forward.
+    #[serde(default)]
+    pub forward_cookies: bool,
+}
+
 default_fn!(rl_login, RateLimit, RateLimit::new(30, 60));
 default_fn!(rl_callback, RateLimit, RateLimit::new(30, 60));
 default_fn!(rl_check, RateLimit, RateLimit::new(300, 60));
@@ -715,7 +739,104 @@ fn check_origin(o: &str, dev_mode: bool) -> Result<(), ConfigError> {
     Ok(())
 }
 
+fn validate_prefix(section: &str, p: &str) -> Result<(), ConfigError> {
+    if !p.starts_with('/') || baffao_core::proxy::validate_path(p).is_err() {
+        return err(format!("{section} path prefix {p:?} must be a clean absolute path"));
+    }
+    Ok(())
+}
+
+fn validate_token_routes(section: &str, routes: &[AccessTokenRoute], scope: &ScopeSet) -> Result<(), ConfigError> {
+    for r in routes {
+        validate_prefix(section, &r.prefix)?;
+        let rs: ScopeSet = r.scopes.iter().cloned().collect();
+        if !rs.is_subset(scope) {
+            return err(format!("{section}.access_token_routes {}: scopes must be a subset of oauth.scopes", r.prefix));
+        }
+    }
+    Ok(())
+}
+
+/// Validates the identity headers and JWT of the `section` settings.
+fn validate_identity(
+    section: &str,
+    h: &IdentityHeaderSettings,
+    jwt: Option<&IdentityJwtSettings>,
+    warnings: &mut Vec<String>,
+) -> Result<(), ConfigError> {
+    let valid_prefix = h.prefix.len() > 1
+        && h.prefix.ends_with('-')
+        && h.prefix.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-');
+    if !valid_prefix || h.prefix.starts_with("sec-") || h.prefix.starts_with("proxy-") {
+        return err(format!(
+            "{section}.identity_headers.prefix must be lowercase letters, digits and '-', ending with '-'"
+        ));
+    }
+    if h.prefix.starts_with("x-forwarded-") {
+        return err(format!("{section}.identity_headers.prefix overlaps another header"));
+    }
+    let protocol = |c: &str| matches!(c, "nonce" | "at_hash" | "c_hash");
+    for c in &h.claims {
+        if !baffao_core::identity::is_header_claim_name(c) || protocol(c) {
+            return err(format!("{section}.identity_headers.claims: {c:?} cannot be sent as a header"));
+        }
+    }
+    if let Some(j) = jwt {
+        let name = http::HeaderName::from_bytes(j.header.as_bytes())
+            .map_err(|_| ConfigError(format!("{section}.identity_jwt.header is not a valid header name")))?;
+        if NEVER_FORWARDED_REQUEST_HEADERS.contains(&name.as_str()) || name.as_str().starts_with("sec-") {
+            return err(format!("{section}.identity_jwt.header must be a custom header"));
+        }
+        if j.lifetime_secs == 0 || j.lifetime_secs > baffao_core::identity::MAX_IDENTITY_JWT_LIFETIME_SECS {
+            return err(format!("{section}.identity_jwt.lifetime_secs must be within 1..=60"));
+        }
+        if j.claims.iter().any(|c| protocol(c)) {
+            return err(format!("{section}.identity_jwt.claims must not contain protocol claims"));
+        }
+    } else if !h.enabled {
+        warnings.push(format!(
+            "{section}: without identity headers nor identity JWT, the application does not learn who the user is"
+        ));
+    }
+    Ok(())
+}
+
 impl BackendConfig {
+    /// Identity sent to the application: the settings of the session mode's upstream, or of
+    /// forward authentication.
+    pub(crate) fn identity(&self) -> Option<(&IdentityHeaderSettings, Option<&IdentityJwtSettings>)> {
+        match (self.mode, &self.upstream, &self.forward_auth) {
+            (Mode::Session, Some(u), _) => Some((&u.identity_headers, u.identity_jwt.as_ref())),
+            (Mode::Session, None, _) => None,
+            (_, _, Some(f)) => Some((&f.identity_headers, f.identity_jwt.as_ref())),
+            _ => None,
+        }
+    }
+
+    /// The signed identity JWT, when one is sent to the application.
+    pub fn identity_jwt(&self) -> Option<&IdentityJwtSettings> {
+        self.identity().and_then(|(_, jwt)| jwt)
+    }
+
+    fn validate_forward_auth(&self, scope: &ScopeSet, warnings: &mut Vec<String>) -> Result<(), ConfigError> {
+        let Some(f) = &self.forward_auth else { return Ok(()) };
+        if self.mode == Mode::Session {
+            return err("forward_auth cannot be used in session mode: Baffao already forwards every request");
+        }
+        if !scope.contains("openid") {
+            return err("forward_auth requires the `openid` scope (the identity comes from the ID Token)");
+        }
+        // A proxy cannot be relied on to hand refreshed session cookies to the browser.
+        if self.session.mode != SessionMode::Server {
+            return err("forward_auth requires session.mode \"server\"");
+        }
+        validate_identity("forward_auth", &f.identity_headers, f.identity_jwt.as_ref(), warnings)?;
+        if f.identity_jwt.as_ref().is_some_and(|j| j.audience.as_deref().is_none_or(str::is_empty)) {
+            return err("forward_auth.identity_jwt.audience is required");
+        }
+        validate_token_routes("forward_auth", &f.access_token_routes, scope)
+    }
+
     fn validate_session_mode(&self, scope: &ScopeSet, warnings: &mut Vec<String>) -> Result<(), ConfigError> {
         let dev = self.dev_mode;
         let u =
@@ -744,54 +865,11 @@ impl BackendConfig {
         if url.query().is_some() || url.fragment().is_some() {
             return err("upstream.url must not have a query or fragment");
         }
-        for p in u.public_paths.iter().chain(u.access_token_routes.iter().map(|r| &r.prefix)) {
-            if !p.starts_with('/') || baffao_core::proxy::validate_path(p).is_err() {
-                return err(format!("upstream path prefix {p:?} must be a clean absolute path"));
-            }
+        for p in &u.public_paths {
+            validate_prefix("upstream", p)?;
         }
-        let h = &u.identity_headers;
-        let valid_prefix = h.prefix.len() > 1
-            && h.prefix.ends_with('-')
-            && h.prefix.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-');
-        if !valid_prefix || h.prefix.starts_with("sec-") || h.prefix.starts_with("proxy-") {
-            return err("upstream.identity_headers.prefix must be lowercase letters, digits and '-', ending with '-'");
-        }
-        if h.prefix.starts_with("x-forwarded-") {
-            return err("upstream.identity_headers.prefix overlaps another header");
-        }
-        let protocol = |c: &str| matches!(c, "nonce" | "at_hash" | "c_hash");
-        for c in &h.claims {
-            if !baffao_core::identity::is_header_claim_name(c) || protocol(c) {
-                return err(format!("upstream.identity_headers.claims: {c:?} cannot be sent as a header"));
-            }
-        }
-        if let Some(j) = &u.identity_jwt {
-            let name = http::HeaderName::from_bytes(j.header.as_bytes())
-                .map_err(|_| ConfigError("upstream.identity_jwt.header is not a valid header name".into()))?;
-            if NEVER_FORWARDED_REQUEST_HEADERS.contains(&name.as_str()) || name.as_str().starts_with("sec-") {
-                return err("upstream.identity_jwt.header must be a custom header");
-            }
-            if j.lifetime_secs == 0 || j.lifetime_secs > baffao_core::identity::MAX_IDENTITY_JWT_LIFETIME_SECS {
-                return err("upstream.identity_jwt.lifetime_secs must be within 1..=60");
-            }
-            if j.claims.iter().any(|c| protocol(c)) {
-                return err("upstream.identity_jwt.claims must not contain protocol claims");
-            }
-        } else if !h.enabled {
-            warnings.push(
-                "session mode without identity headers nor identity JWT: the upstream does not learn who the user is"
-                    .into(),
-            );
-        }
-        for r in &u.access_token_routes {
-            let rs: ScopeSet = r.scopes.iter().cloned().collect();
-            if !rs.is_subset(scope) {
-                return err(format!(
-                    "upstream.access_token_routes {}: scopes must be a subset of oauth.scopes",
-                    r.prefix
-                ));
-            }
-        }
+        validate_identity("upstream", &u.identity_headers, u.identity_jwt.as_ref(), warnings)?;
+        validate_token_routes("upstream", &u.access_token_routes, scope)?;
         for (key, list, denied) in [
             ("forward_request_headers", &u.forward_request_headers, NEVER_FORWARDED_REQUEST_HEADERS),
             ("forward_response_headers", &u.forward_response_headers, NEVER_RETURNED_RESPONSE_HEADERS),
@@ -1029,8 +1107,8 @@ impl BackendConfig {
         // Mode-specific.
         match self.mode {
             Mode::Bff => {
-                if self.proxy.routes.is_empty() {
-                    return err("BFF mode requires at least one proxy route");
+                if self.proxy.routes.is_empty() && self.forward_auth.is_none() {
+                    return err("BFF mode requires at least one proxy route, or forward_auth");
                 }
                 let p = &self.proxy.path;
                 if !p.starts_with('/') || p.ends_with('/') || p.starts_with("/auth") {
@@ -1073,6 +1151,8 @@ impl BackendConfig {
                 }
             }
         }
+
+        self.validate_forward_auth(&scope, &mut warnings)?;
 
         if self.mode != Mode::Session && self.upstream.is_some() {
             warnings.push("upstream settings are only used in session mode".into());
