@@ -45,13 +45,13 @@ jobs:
     timeout-minutes: 30
     services:
       redis:
-        image: redis:7-alpine
+        image: redis:8-alpine
         ports:
           - 6379:6379
         options: >-
           --health-cmd "redis-cli ping" --health-interval 5s --health-timeout 3s --health-retries 10
       postgres:
-        image: postgres:17-alpine
+        image: postgres:19-alpine
         env:
           POSTGRES_PASSWORD: baffao
           POSTGRES_DB: baffao
@@ -94,5 +94,3 @@ jobs:
         with:
           target: wasm32-unknown-unknown
       - run: cargo check --manifest-path ci/wasm-check/Cargo.toml --target wasm32-unknown-unknown
-        env:
-          RUSTFLAGS: --cfg getrandom_backend="wasm_js"

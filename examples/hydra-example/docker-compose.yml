@@ -1,6 +1,6 @@
 services:
   hydra:
-    image: oryd/hydra:v2.2
+    image: oryd/hydra:v26.2.0
     # --dev allows plain http for local testing only.
     command: serve all -c /etc/config/hydra/hydra.yml --dev
     volumes:

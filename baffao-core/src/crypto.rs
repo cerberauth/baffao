@@ -4,7 +4,7 @@
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use base64::Engine;
 use chacha20poly1305::aead::{Aead, KeyInit, Payload};
-use chacha20poly1305::{Key, XChaCha20Poly1305, XNonce};
+use chacha20poly1305::{XChaCha20Poly1305, XNonce};
 use hmac::{Hmac, Mac};
 use sha2::{Digest, Sha256};
 use subtle::ConstantTimeEq;
@@ -60,13 +60,21 @@ pub fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
 
 /// HMAC-SHA-256.
 pub fn hmac_sha256(key: &[u8], data: &[u8]) -> [u8; 32] {
-    let mut mac = <Hmac<Sha256> as Mac>::new_from_slice(key).expect("HMAC accepts any key length");
+    let mut mac = <Hmac<Sha256> as KeyInit>::new_from_slice(key).expect("HMAC accepts any key length");
     mac.update(data);
     mac.finalize().into_bytes().into()
 }
 
 const RECORD_VERSION: u8 = 1;
 const NONCE_LEN: usize = 24;
+
+// The cipher and MAC states hold key material: fail the build if a dependency change
+// stops wiping them on drop.
+const _: () = {
+    const fn zeroized_on_drop<T: zeroize::ZeroizeOnDrop>() {}
+    zeroized_on_drop::<XChaCha20Poly1305>();
+    zeroized_on_drop::<Sha256>(); // inner state of HMAC-SHA-256
+};
 
 /// A named 256-bit encryption key.
 pub struct EncryptionKey {
@@ -174,11 +182,11 @@ impl KeyRing {
     /// Encrypts `plaintext` with the primary key, binding it to `aad`.
     pub fn encrypt(&self, plaintext: &[u8], aad: &[u8]) -> Result<Vec<u8>> {
         let key = &self.keys[0];
-        let cipher = XChaCha20Poly1305::new(Key::from_slice(key.key.as_ref()));
+        let cipher = XChaCha20Poly1305::new((&*key.key).into());
         let mut nonce = [0u8; NONCE_LEN];
         fill_random(&mut nonce);
         let ct = cipher
-            .encrypt(XNonce::from_slice(&nonce), Payload { msg: plaintext, aad })
+            .encrypt(&XNonce::from(nonce), Payload { msg: plaintext, aad })
             .map_err(|_| Error::Crypto("encryption failed".into()))?;
         let mut out = Vec::with_capacity(2 + key.id.len() + NONCE_LEN + ct.len());
         out.push(RECORD_VERSION);
@@ -198,18 +206,15 @@ impl KeyRing {
         }
         let (&kid_len, rest) = rest.split_first().ok_or_else(bad)?;
         let kid_len = kid_len as usize;
-        if rest.len() < kid_len + NONCE_LEN {
-            return Err(bad());
-        }
-        let (kid, rest) = rest.split_at(kid_len);
-        let (nonce, ct) = rest.split_at(NONCE_LEN);
+        let (kid, rest) = rest.split_at_checked(kid_len).ok_or_else(bad)?;
+        let (nonce, ct) = rest.split_first_chunk::<NONCE_LEN>().ok_or_else(bad)?;
         let key = self
             .keys
             .iter()
             .find(|k| k.id.as_bytes() == kid)
             .ok_or_else(|| Error::Crypto("record encrypted with unknown key".into()))?;
-        let cipher = XChaCha20Poly1305::new(Key::from_slice(key.key.as_ref()));
-        cipher.decrypt(XNonce::from_slice(nonce), Payload { msg: ct, aad }).map(Zeroizing::new).map_err(|_| bad())
+        let cipher = XChaCha20Poly1305::new((&*key.key).into());
+        cipher.decrypt(&XNonce::from(*nonce), Payload { msg: ct, aad }).map(Zeroizing::new).map_err(|_| bad())
     }
 
     /// Derives a 256-bit sub-key for `label` from the primary key (HMAC-SHA-256).
@@ -230,6 +235,34 @@ mod tests {
         let b = random_token(32);
         assert_eq!(a.len(), 43);
         assert_ne!(a, b);
+    }
+
+    /// Values produced by earlier releases: stored records and tokens must stay valid across
+    /// crypto dependency upgrades, as replicas on both versions share one store.
+    #[test]
+    fn stable_output_across_releases() {
+        let hex = |s: &str| -> Vec<u8> {
+            (0..s.len()).step_by(2).map(|i| u8::from_str_radix(&s[i..i + 2], 16).unwrap()).collect()
+        };
+        // The key as operators configure it (32 bytes of 0x07).
+        let ring = KeyRing::parse("k1:BwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwc=").unwrap();
+        let record =
+            hex("01026b31fa8f7336969bb069b8aa96df063b8e0cc9684f240008d556e88437c4388f8e65b3b3fa0114a9f4e47a884a2bb0");
+        assert_eq!(&ring.decrypt(&record, b"key-1").unwrap()[..], b"hello");
+        assert_eq!(
+            ring.derive_key("data")[..],
+            hex("21bbc9a314d4aaecde6711d51bdda95e5f04eb117f43e59777d3c11e539f5203")
+        );
+        assert_eq!(sha256(b"data")[..], hex("3a6eb0790f39ac87c94f3856b2dd2c5d110e6811602261a9a923d3bb23adc8b7"));
+    }
+
+    #[test]
+    fn truncated_records_are_rejected() {
+        let ring = KeyRing::ephemeral();
+        let record = ring.encrypt(b"hello", b"aad").unwrap();
+        for len in 0..record.len() {
+            assert!(ring.decrypt(&record[..len], b"aad").is_err(), "length {len}");
+        }
     }
 
     #[test]
