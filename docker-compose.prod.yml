@@ -43,7 +43,7 @@ services:
       - baffao-network
 
   redis:
-    image: redis:7-alpine
+    image: redis:8-alpine
     command: ["sh", "-c", "redis-server --requirepass \"$$(cat /run/secrets/redis_password)\" --appendonly yes"]
     secrets:
       - redis_password
@@ -58,7 +58,7 @@ services:
       - baffao-network
 
   traefik:
-    image: traefik:v3.1
+    image: traefik:v3.8
     ports:
       - "80:80"
       - "443:443"

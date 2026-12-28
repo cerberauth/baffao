@@ -246,29 +246,33 @@ mod tests {
     #[test]
     fn token_mode() {
         let p = policy(CsrfMode::Token);
-        let token = session_token(b"key", "session-id");
-        assert_ne!(token, session_token(b"key", "other-session"));
+        let key = random_token(32);
+        let key = key.as_bytes();
+        let token = session_token(key, "session-id");
+        assert_ne!(token, session_token(key, "other-session"));
         let h = headers(&[("x-baffao-csrf", &token)]);
         assert!(p.check(&Method::POST, &h, Some(&token)).is_ok());
         // Reusable: checking twice works.
         assert!(p.check(&Method::POST, &h, Some(&token)).is_ok());
-        let other = session_token(b"key", "other-session");
+        let other = session_token(key, "other-session");
         assert_eq!(p.check(&Method::POST, &h, Some(&other)), Err(CsrfViolation::InvalidHeader));
     }
 
     #[test]
     fn double_submit_mode() {
         let p = policy(CsrfMode::DoubleSubmit);
+        let (key, other_key) = (random_token(32), random_token(32));
+        let (key, other_key) = (key.as_bytes(), other_key.as_bytes());
         let check = |header: &str, cookie: Option<&str>| {
-            p.check_double_submit(&Method::POST, &headers(&[("x-baffao-csrf", header)]), cookie, b"key", "session-id")
+            p.check_double_submit(&Method::POST, &headers(&[("x-baffao-csrf", header)]), cookie, key, "session-id")
         };
-        let token = signed_token(b"key", "session-id");
-        assert_ne!(token, signed_token(b"key", "session-id"), "tokens are random");
+        let token = signed_token(key, "session-id");
+        assert_ne!(token, signed_token(key, "session-id"), "tokens are random");
         assert!(check(&token, Some(&token)).is_ok());
 
         // The header must repeat the cookie, even when both are valid for the session.
         assert_eq!(check("1", Some(&token)), Err(CsrfViolation::InvalidHeader));
-        let second = signed_token(b"key", "session-id");
+        let second = signed_token(key, "session-id");
         assert_eq!(check(&second, Some(&token)), Err(CsrfViolation::InvalidHeader));
         // The cookie is required.
         assert_eq!(check(&token, None), Err(CsrfViolation::InvalidCookie));
@@ -279,16 +283,16 @@ mod tests {
             ".".to_owned(),
             format!(".{random}"),
             format!("{token}x"),
-            session_token(b"key", "session-id"),
-            signed_token(b"key", "other-session"),
-            signed_token(b"other-key", "session-id"),
+            session_token(key, "session-id"),
+            signed_token(key, "other-session"),
+            signed_token(other_key, "session-id"),
         ] {
             assert_eq!(check(&forged, Some(&forged)), Err(CsrfViolation::InvalidCookie), "{forged}");
         }
         // The other checks still apply.
         let h = headers(&[("x-baffao-csrf", &token), ("sec-fetch-site", "cross-site")]);
         assert_eq!(
-            p.check_double_submit(&Method::GET, &h, Some(&token), b"key", "session-id"),
+            p.check_double_submit(&Method::GET, &h, Some(&token), key, "session-id"),
             Err(CsrfViolation::CrossSite)
         );
     }

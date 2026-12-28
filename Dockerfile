@@ -1,4 +1,4 @@
-FROM rust:1-bookworm AS builder
+FROM rust:1-trixie AS builder
 
 RUN apt-get update && apt-get install -y --no-install-recommends cmake && rm -rf /var/lib/apt/lists/*
 
@@ -8,7 +8,7 @@ RUN --mount=type=secret,id=ARGVIO_API_KEY,required=false \
     ARGVIO_API_KEY="$(cat /run/secrets/ARGVIO_API_KEY 2>/dev/null || true)" \
     cargo build --locked --release -p baffao-server
 
-FROM gcr.io/distroless/cc-debian12:nonroot AS runner
+FROM gcr.io/distroless/cc-debian13:nonroot AS runner
 
 COPY --from=builder /app/target/release/baffao-server /usr/local/bin/baffao-server
 COPY config/default.json /etc/baffao/config.json
