@@ -1,0 +1,22 @@
+http:
+  routers:
+    # Everything under Baffao's base path: login, callback, session, logout and the API proxy.
+    baffao:
+      rule: PathPrefix(`/baffao/`)
+      entryPoints: [web]
+      service: baffao
+    # The frontend, served from the same origin.
+    web:
+      rule: PathPrefix(`/`)
+      entryPoints: [web]
+      service: web
+
+  services:
+    baffao:
+      loadBalancer:
+        servers:
+          - url: http://baffao:3000
+    web:
+      loadBalancer:
+        servers:
+          - url: http://web

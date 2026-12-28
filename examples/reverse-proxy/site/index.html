@@ -1,0 +1,28 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8">
+    <title>Baffao behind a reverse proxy</title>
+  </head>
+  <body>
+    <h1>Baffao behind a reverse proxy</h1>
+    <button id="login">Log in</button>
+    <button id="call">Call the API</button>
+    <button id="logout">Log out</button>
+    <pre id="output"></pre>
+    <script type="module">
+      import { baffao } from '/baffao/.well-known/baffao.js';
+
+      const output = document.querySelector('#output');
+      const show = (value) => (output.textContent = value);
+      const on = (id, action) =>
+        document.querySelector(id).addEventListener('click', () => action().catch((error) => show(error.message)));
+
+      on('#login', async () => baffao.login('/'));
+      on('#call', async () => show(await baffao.fetch('/whoami').then((response) => response.text())));
+      on('#logout', () => baffao.logout());
+
+      show(JSON.stringify(await baffao.checkSession(), null, 2));
+    </script>
+  </body>
+</html>
