@@ -202,6 +202,7 @@ fn operation_name(method: &str, endpoint: &str) -> String {
         "backchannel-logout" => "/auth/backchannel-logout",
         "login-method" => "/auth/login/{method}",
         "proxy" => "/proxy/*",
+        "client" => "/.well-known/baffao.js",
         "jwks" => "/jwks.json",
         "upstream" => "/upstream/*",
         "static" => "/static/*",
@@ -351,6 +352,9 @@ fn endpoint_of(path: &str, layout: &Layout) -> &'static str {
             _ => "other",
         };
     }
+    if rest == "/.well-known/baffao.js" {
+        return "client";
+    }
     match layout.mode {
         Mode::Bff if is_under(rest, &layout.proxy_path) => "proxy",
         Mode::Session if rest == "/jwks.json" => "jwks",
@@ -428,6 +432,7 @@ mod tests {
         assert_eq!(endpoint_of("/baffao/auth/callback", &l), "callback");
         assert_eq!(endpoint_of("/baffao/auth/login/acme-sso", &l), "login-method");
         assert_eq!(endpoint_of("/baffao/auth/unknown", &l), "other");
+        assert_eq!(endpoint_of("/baffao/.well-known/baffao.js", &l), "client");
         assert_eq!(endpoint_of("/healthz", &l), "healthz");
     }
 

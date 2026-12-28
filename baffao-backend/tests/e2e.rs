@@ -85,6 +85,53 @@ async fn bff_full_flow() {
     assert_eq!(r.body["authenticated"], false);
 }
 
+/// The module ends with the options of the server; its behaviour is tested in `js/`.
+#[tokio::test]
+async fn javascript_client() {
+    let (_mock, _rs, config) = setup().await;
+    let options = |text: &str| -> Value {
+        let (_, json) = text.rsplit_once("...").unwrap();
+        serde_json::from_str(json.trim_end().strip_suffix(" });").unwrap()).unwrap()
+    };
+
+    // No CSRF header: the browser loads it as a module.
+    let mut c = Client::new(&build(config.clone()).await);
+    let r = c.send(Method::GET, "/baffao/.well-known/baffao.js", &[], None).await;
+    assert_eq!(r.status, StatusCode::OK);
+    assert_eq!(r.headers["content-type"], "text/javascript; charset=utf-8");
+    assert_eq!(r.headers["cache-control"], "no-cache");
+    assert!(r.text.contains("baseUrl: new URL('..', import.meta.url).href"), "`base_path` is the parent directory");
+    assert_eq!(
+        options(&r.text),
+        json!({
+            "apiPath": "/api",
+            "csrf": {
+                "mode": "header",
+                "headerName": "x-baffao-csrf",
+                "headerValue": "1",
+                "cookieName": "__Host-baffao-csrf"
+            }
+        })
+    );
+    let etag = r.headers["etag"].to_str().unwrap().to_owned();
+    let r = c.send(Method::GET, "/baffao/.well-known/baffao.js", &[("if-none-match", &etag)], None).await;
+    assert_eq!(r.status, StatusCode::NOT_MODIFIED);
+    assert!(r.text.is_empty());
+
+    // Follows the configuration.
+    let mut config = config;
+    config["mode"] = "tmb".into();
+    config["csrf"] = json!({"mode": "token", "header_name": "x-app-csrf", "header_value": "\"</script>"});
+    let mut c = Client::new(&build(config).await);
+    let r = c.send(Method::GET, "/baffao/.well-known/baffao.js", &[("if-none-match", &etag)], None).await;
+    assert_eq!(r.status, StatusCode::OK);
+    let o = options(&r.text);
+    assert_eq!(o["apiPath"], Value::Null);
+    assert_eq!(o["csrf"]["mode"], "token");
+    assert_eq!(o["csrf"]["headerName"], "x-app-csrf");
+    assert_eq!(o["csrf"]["headerValue"], "\"</script>");
+}
+
 #[tokio::test]
 async fn csrf_defense() {
     let (mock, _rs, config) = setup().await;

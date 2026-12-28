@@ -1,6 +1,7 @@
 //! Request handlers.
 
 pub(crate) mod auth;
+pub(crate) mod client;
 pub(crate) mod tmb;
 
 use axum::http::{header, HeaderMap, HeaderValue};

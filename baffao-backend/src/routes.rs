@@ -16,7 +16,7 @@ use tower_http::trace::TraceLayer;
 
 use crate::client_ip::client_ip_middleware;
 use crate::config::Mode;
-use crate::handlers::{self, auth, tmb};
+use crate::handlers::{self, auth, client, tmb};
 use crate::middleware::csrf::{csrf_bootstrap, csrf_strict};
 use crate::middleware::policy::policy_middleware;
 use crate::proxy::proxy;
@@ -72,7 +72,9 @@ pub(crate) fn router(b: Backend) -> Router {
         app = app.nest(&format!("{base}{}", cfg.proxy.path), api);
     }
 
-    app = app.route("/healthz", get(handlers::health));
+    app = app
+        .route("/healthz", get(handlers::health))
+        .route(&format!("{base}/.well-known/baffao.js"), get(client::client_js));
 
     if cfg.mode == Mode::Session {
         if cfg.upstream.as_ref().is_some_and(|u| u.identity_jwt.is_some()) {
