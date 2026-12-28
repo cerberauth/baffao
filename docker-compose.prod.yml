@@ -58,7 +58,7 @@ services:
       - baffao-network
 
   traefik:
-    image: traefik:v3.1
+    image: traefik:v3.8
     ports:
       - "80:80"
       - "443:443"

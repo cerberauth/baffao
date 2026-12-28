@@ -8,8 +8,8 @@ publish = false
 
 [dependencies]
 baffao-core = { path = "../../baffao-core", default-features = false }
-getrandom02 = { package = "getrandom", version = "0.2", features = ["js"] }
-getrandom03 = { package = "getrandom", version = "0.3", features = ["wasm_js"] }
+getrandom02 = { package = "getrandom", version = "0.4", features = ["js"] }
+getrandom03 = { package = "getrandom", version = "0.4", features = ["wasm_js"] }
 getrandom04 = { package = "getrandom", version = "0.4", features = ["wasm_js"] }
 time = { version = "0.3", features = ["wasm-bindgen"] }
 
