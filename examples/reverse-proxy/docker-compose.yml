@@ -1,0 +1,97 @@
+# Baffao behind an existing reverse proxy, on one origin: http://localhost:8080.
+# Pick the proxy with a profile (nginx, apache or traefik). Local use only, see README.md.
+services:
+  stubidp:
+    image: ghcr.io/cerberauth/stubidp:v0.8.0
+    environment:
+      # A name the browser resolves to this machine, and Baffao to this container.
+      - STUBIDP_ISSUER=http://stubidp.localhost:8484
+      - STUBIDP_CLIENT_ID=baffao
+      - STUBIDP_CLIENT_SECRET=baffao-local-secret
+      - STUBIDP_REDIRECT_URI=http://localhost:8080/baffao/auth/callback
+      - STUBIDP_POST_LOGOUT_REDIRECT_URI=http://localhost:8080/
+      - DO_NOT_TRACK
+    ports:
+      - "127.0.0.1:8484:8484"
+    networks:
+      default:
+        aliases:
+          - stubidp.localhost
+    healthcheck:
+      test: ["CMD", "node", "-e", "require('http').get('http://localhost:8484/.well-known/openid-configuration', r => process.exit(r.statusCode === 200 ? 0 : 1)).on('error', () => process.exit(1))"]
+      interval: 2s
+      timeout: 3s
+      retries: 30
+
+  # The API called through Baffao: it echoes the request, access token included.
+  api:
+    image: traefik/whoami:v1.11.0
+
+  baffao:
+    image: ${BAFFAO_IMAGE:-ghcr.io/cerberauth/baffao:0.1.0}
+    environment:
+      - BAFFAO_CLIENT_SECRET=baffao-local-secret
+      - DO_NOT_TRACK
+    volumes:
+      - ./baffao.json:/etc/baffao/config.json:ro
+    depends_on:
+      stubidp:
+        condition: service_healthy
+      api:
+        condition: service_started
+    healthcheck:
+      test: ["CMD", "/usr/local/bin/baffao-server", "healthcheck"]
+      interval: 2s
+      timeout: 3s
+      retries: 30
+
+  nginx:
+    profiles: [nginx]
+    image: nginx:1.29-alpine
+    volumes:
+      - ./nginx/default.conf:/etc/nginx/conf.d/default.conf:ro
+      - ./site:/usr/share/nginx/html:ro
+    ports:
+      - "127.0.0.1:8080:8080"
+    depends_on: &baffao-ready
+      baffao:
+        condition: service_healthy
+    # The only address Baffao accepts X-Forwarded-For from (`http.trusted_proxies`).
+    networks: &proxy-address
+      default:
+        ipv4_address: 10.89.70.10
+
+  apache:
+    profiles: [apache]
+    image: httpd:2.4-alpine
+    volumes:
+      - ./apache/httpd.conf:/usr/local/apache2/conf/httpd.conf:ro
+      - ./site:/usr/local/apache2/htdocs:ro
+    ports:
+      - "127.0.0.1:8080:8080"
+    depends_on: *baffao-ready
+    networks: *proxy-address
+
+  traefik:
+    profiles: [traefik]
+    image: traefik:v3.8
+    volumes:
+      - ./traefik/traefik.yml:/etc/traefik/traefik.yml:ro
+      - ./traefik/dynamic.yml:/etc/traefik/dynamic.yml:ro
+    ports:
+      - "127.0.0.1:8080:8080"
+    depends_on: *baffao-ready
+    networks: *proxy-address
+
+  # Traefik serves no files: this stands for the server your frontend already has.
+  web:
+    profiles: [traefik]
+    image: nginx:1.29-alpine
+    volumes:
+      - ./site:/usr/share/nginx/html:ro
+
+networks:
+  default:
+    ipam:
+      config:
+        - subnet: 10.89.70.0/24

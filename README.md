@@ -60,7 +60,18 @@ With `csrf.mode: "double_submit"`, send the value of the `__Host-baffao-csrf` co
 is signed for the session, set at login and renewed by `/baffao/auth/check`, which accepts any non-empty header value.
 
 The [getting started guide](https://www.cerberauth.com/docs/baffao/getting-started/) walks through every step.
-[examples/hydra-example](examples/hydra-example) runs a local setup with Ory Hydra.
+[examples/stubidp](examples/stubidp) runs a local setup with [StubIdP](https://www.cerberauth.com/docs/stubidp/), a
+mock OpenID Connect provider.
+
+## Behind a reverse proxy
+
+Baffao runs behind the reverse proxy you already have, in one of two ways. See the
+[deployment guide](https://www.cerberauth.com/docs/baffao/deployment/).
+
+- [Proxy `/baffao/` to it](examples/reverse-proxy) with Nginx, Apache or Traefik.
+- [Forward authentication](examples/forward-auth) with Nginx `auth_request` or Traefik `forwardAuth`: the proxy keeps
+  forwarding requests to your application, and adds the identity and access token Baffao returns. Configure it with
+  `forward_auth`; it listens on `server.forward_auth_listen` (default `127.0.0.1:4180`), which must stay private.
 
 ## Documentation
 

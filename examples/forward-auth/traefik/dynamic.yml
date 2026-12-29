@@ -1,0 +1,32 @@
+http:
+  routers:
+    # Login, callback, session and logout.
+    baffao:
+      rule: PathPrefix(`/baffao/`)
+      entryPoints: [web]
+      service: baffao
+    app:
+      rule: PathPrefix(`/`)
+      entryPoints: [web]
+      middlewares: [baffao-auth]
+      service: app
+
+  middlewares:
+    baffao-auth:
+      forwardAuth:
+        address: http://baffao:4180/forward-auth
+        # Both settings remove the browser's headers before copying Baffao's answer.
+        authResponseHeadersRegex: ^X-Baffao-
+        authResponseHeaders:
+          - Authorization
+          - Cookie
+
+  services:
+    baffao:
+      loadBalancer:
+        servers:
+          - url: http://baffao:3000
+    app:
+      loadBalancer:
+        servers:
+          - url: http://app

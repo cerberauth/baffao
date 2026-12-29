@@ -196,8 +196,7 @@ async fn start(config: ServerConfig, check_only: bool, usage: &Usage) -> Result<
             "BAFFAO_ENCRYPTION_KEYS (or BAFFAO_ENCRYPTION_KEYS_FILE) is required with shared storage or cookie sessions",
         ));
     }
-    let jwt = config.backend.mode == baffao_backend::Mode::Session
-        && config.backend.upstream.as_ref().is_some_and(|u| u.identity_jwt.is_some());
+    let jwt = config.backend.identity_jwt().is_some();
     if jwt && shared_state && secrets.identity_signer.is_none() && !config.backend.dev_mode {
         return Err(Failure::new(
             "config",
@@ -263,7 +262,12 @@ async fn serve(
         });
     }
     let mut app = usage.layer(backend.router());
+    let mut forward_auth = backend.forward_auth_router();
     if let Some(m) = &metrics {
+        forward_auth = forward_auth.map(|router| {
+            let mw = m.clone();
+            router.layer(axum::middleware::from_fn(move |req, next| mw.clone().middleware(req, next)))
+        });
         let mw = m.clone();
         app = app.layer(axum::middleware::from_fn(move |req, next| mw.clone().middleware(req, next)));
         let addr = config.telemetry.metrics.listen;
@@ -283,11 +287,30 @@ async fn serve(
         .await
         .map_err(|e| Failure::new("listen", format!("cannot bind {addr}: {e}")))?;
     tracing::info!(%addr, "baffao listening");
+    let forward_auth = match forward_auth {
+        Some(router) => {
+            let addr = config.server.forward_auth_listen;
+            let listener = tokio::net::TcpListener::bind(addr)
+                .await
+                .map_err(|e| Failure::new("listen", format!("cannot bind forward-auth listener {addr}: {e}")))?;
+            tracing::info!(%addr, "forward authentication listening; only the reverse proxy must reach it");
+            Some((listener, router))
+        }
+        None => None,
+    };
     usage.started(begun.elapsed());
-    let served = axum::serve(listener, app.into_make_service_with_connect_info::<SocketAddr>())
-        .with_graceful_shutdown(shutdown_signal())
-        .await
-        .map_err(fail("serve"));
+    let public = async {
+        axum::serve(listener, app.into_make_service_with_connect_info::<SocketAddr>())
+            .with_graceful_shutdown(shutdown_signal())
+            .await
+    };
+    let private = async {
+        let Some((listener, router)) = forward_auth else { return Ok(()) };
+        axum::serve(listener, router.into_make_service_with_connect_info::<SocketAddr>())
+            .with_graceful_shutdown(shutdown_signal())
+            .await
+    };
+    let served = tokio::try_join!(public, private).map(|_| ()).map_err(fail("serve"));
     usage.stopped();
     served
 }

@@ -32,6 +32,10 @@ pub struct ServerConfig {
     pub backend: BackendConfig,
 }
 
+fn default_forward_auth_listen() -> SocketAddr {
+    "127.0.0.1:4180".parse().expect("static")
+}
+
 fn default_listen() -> SocketAddr {
     "0.0.0.0:3000".parse().expect("static")
 }
@@ -43,11 +47,15 @@ pub struct ServerSettings {
     /// Listen address.
     #[serde(default = "default_listen")]
     pub listen: SocketAddr,
+    /// Listen address of forward authentication, used when `forward_auth` is configured.
+    /// Only the reverse proxy may reach it: its responses carry access tokens.
+    #[serde(default = "default_forward_auth_listen")]
+    pub forward_auth_listen: SocketAddr,
 }
 
 impl Default for ServerSettings {
     fn default() -> Self {
-        Self { listen: default_listen() }
+        Self { listen: default_listen(), forward_auth_listen: default_forward_auth_listen() }
     }
 }
 

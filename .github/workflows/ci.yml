@@ -67,22 +67,21 @@ jobs:
           BAFFAO_TEST_REDIS_URL: redis://127.0.0.1:6379
           BAFFAO_TEST_POSTGRES_URL: postgres://postgres:baffao@127.0.0.1:5432/baffao
 
-  hydra:
-    name: Ory Hydra interop
+  stubidp:
+    name: StubIdP interop
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v7
       - uses: actions-rust-lang/setup-rust-toolchain@v2
-      - name: Start Hydra
-        run: docker compose -f examples/hydra-example/docker-compose.yml up -d --wait
-      - run: cargo test -p baffao-backend --test hydra_interop -- --nocapture
+      - name: Start StubIdP
+        run: docker compose -f examples/stubidp/docker-compose.yml up -d --wait
+      - run: cargo test -p baffao-backend --test stubidp_interop -- --nocapture
         env:
-          BAFFAO_HYDRA_PUBLIC_URL: http://127.0.0.1:4444
-          BAFFAO_HYDRA_ADMIN_URL: http://127.0.0.1:4445
-      - name: Hydra logs
+          BAFFAO_STUBIDP_URL: http://127.0.0.1:8484
+      - name: StubIdP logs
         if: failure()
-        run: docker compose -f examples/hydra-example/docker-compose.yml logs
+        run: docker compose -f examples/stubidp/docker-compose.yml logs
 
   wasm:
     name: baffao-core on wasm32

@@ -1,0 +1,26 @@
+{
+  "mode": "bff",
+  "dev_mode": true,
+  "server": {
+    "forward_auth_listen": "0.0.0.0:4180"
+  },
+  "oauth": {
+    "issuer": "http://stubidp.localhost:8484",
+    "client_id": "baffao",
+    "redirect_uri": "http://localhost:8080/baffao/auth/callback",
+    "scopes": ["openid", "offline_access"],
+    "extra_authorization_params": { "prompt": "consent" }
+  },
+  "session": {
+    "cookie_name": "baffao-session",
+    "transaction_cookie_name": "baffao-login",
+    "same_site": "lax",
+    "secure": false
+  },
+  "forward_auth": {
+    "access_token_routes": [{ "prefix": "/api" }]
+  },
+  "http": {
+    "trusted_proxies": ["10.89.71.10/32"]
+  }
+}

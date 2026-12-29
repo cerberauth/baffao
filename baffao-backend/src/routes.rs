@@ -16,6 +16,7 @@ use tower_http::trace::TraceLayer;
 
 use crate::client_ip::client_ip_middleware;
 use crate::config::Mode;
+use crate::forward_auth;
 use crate::handlers::{self, auth, client, tmb};
 use crate::middleware::csrf::{csrf_bootstrap, csrf_strict};
 use crate::middleware::policy::policy_middleware;
@@ -25,6 +26,28 @@ use crate::state::Backend;
 
 fn hv(s: &'static str) -> HeaderValue {
     HeaderValue::from_static(s)
+}
+
+/// Router of the forward-authentication listener, which only the reverse proxy may reach:
+/// its responses carry access tokens.
+pub(crate) fn forward_auth_router(b: Backend) -> Option<Router> {
+    b.config().forward_auth.as_ref()?;
+    let timeout = Duration::from_secs(b.config().http.request_timeout_secs);
+    Some(
+        Router::new()
+            .route("/forward-auth", any(forward_auth::forward_auth))
+            .route("/auth-request", any(forward_auth::auth_request))
+            .route("/healthz", get(handlers::health))
+            .with_state(b.clone())
+            .layer(from_fn_with_state(b.clone(), policy_middleware))
+            .layer(from_fn_with_state(b, client_ip_middleware))
+            .layer(SetResponseHeaderLayer::overriding(header::CACHE_CONTROL, hv("no-store")))
+            .layer(SetResponseHeaderLayer::if_not_present(header::X_CONTENT_TYPE_OPTIONS, hv("nosniff")))
+            .layer(TimeoutLayer::with_status_code(StatusCode::GATEWAY_TIMEOUT, timeout))
+            .layer(TraceLayer::new_for_http().make_span_with(
+                |req: &Request| tracing::info_span!("forward_auth", method = %req.method(), path = %req.uri().path()),
+            )),
+    )
 }
 
 pub(crate) fn router(b: Backend) -> Router {
@@ -76,10 +99,11 @@ pub(crate) fn router(b: Backend) -> Router {
         .route("/healthz", get(handlers::health))
         .route(&format!("{base}/.well-known/baffao.js"), get(client::client_js));
 
+    if cfg.identity_jwt().is_some() {
+        app = app.route(&format!("{base}/jwks.json"), get(session_proxy::jwks));
+    }
+
     if cfg.mode == Mode::Session {
-        if cfg.upstream.as_ref().is_some_and(|u| u.identity_jwt.is_some()) {
-            app = app.route(&format!("{base}/jwks.json"), get(session_proxy::jwks));
-        }
         // Everything else goes to the upstream application.
         app = app
             .fallback(session_proxy::upstream_proxy)

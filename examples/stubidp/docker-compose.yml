@@ -1,0 +1,20 @@
+# Local OpenID Connect provider for development and the interoperability test. Never use it in production.
+services:
+  stubidp:
+    image: ghcr.io/cerberauth/stubidp:v0.8.0
+    environment:
+      - STUBIDP_ISSUER=http://127.0.0.1:8484
+      - STUBIDP_CLIENT_ID=baffao
+      - STUBIDP_CLIENT_SECRET=baffao-local-secret
+      - STUBIDP_REDIRECT_URI=http://127.0.0.1:3000/baffao/auth/callback
+      # No login or consent screen: every authorization request is approved as the default user.
+      - STUBIDP_SKIP_PROMPT=true
+      - 'STUBIDP_DEFAULT_USER={"sub":"alice","name":"Alice"}'
+      - DO_NOT_TRACK
+    ports:
+      - "127.0.0.1:8484:8484"
+    healthcheck:
+      test: ["CMD", "node", "-e", "require('http').get('http://localhost:8484/.well-known/openid-configuration', r => process.exit(r.statusCode === 200 ? 0 : 1)).on('error', () => process.exit(1))"]
+      interval: 2s
+      timeout: 3s
+      retries: 30

@@ -1,0 +1,19 @@
+{
+  "mode": "bff",
+  "dev_mode": true,
+  "oauth": {
+    "issuer": "http://127.0.0.1:8484",
+    "client_id": "baffao",
+    "redirect_uri": "http://127.0.0.1:3000/baffao/auth/callback",
+    "scopes": ["openid", "offline_access"],
+    "extra_authorization_params": { "prompt": "consent" }
+  },
+  "session": {
+    "cookie_name": "baffao-session",
+    "transaction_cookie_name": "baffao-login",
+    "secure": false
+  },
+  "proxy": {
+    "routes": [{ "prefix": "/orders", "upstream": "http://127.0.0.1:8081", "methods": ["GET"] }]
+  }
+}
